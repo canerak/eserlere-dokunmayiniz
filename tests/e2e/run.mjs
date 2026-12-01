@@ -1,0 +1,174 @@
+// End-to-end check in headless Chrome with a fake camera.
+//   EDN_CAM   a .y4m video of someone pointing at a framed picture (the fake camera)
+//   EDN_PACK  folder holding that picture's pack: <name>.jpg, <name>.mp4, <name>.json
+//   EDN_CDN   optional folder with local copies of the libraries and models (see MAP below)
+//   CHROME    path to Chrome (default /usr/bin/google-chrome)
+// Needs `npm i --no-save playwright-core`.
+import { chromium } from 'playwright-core';
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const root = path.resolve(import.meta.dirname, '../..');
+const { EDN_CAM, EDN_PACK, EDN_CDN, CHROME = '/usr/bin/google-chrome' } = process.env;
+if (!EDN_CAM || !EDN_PACK) { console.error('EDN_CAM and EDN_PACK are required'); process.exit(2); }
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.json': 'application/json', '.wasm': 'application/wasm' };
+const server = http.createServer((req, res) => {
+  const file = path.join(root, decodeURIComponent(new URL(req.url, 'http://x').pathname).replace(/\/$/, '/index.html'));
+  if (!file.startsWith(root) || !fs.existsSync(file)) { res.writeHead(404); res.end(); return; }
+  res.writeHead(200, { 'content-type': TYPES[path.extname(file)] || 'application/octet-stream' }); res.end(fs.readFileSync(file));
+}).listen(0);
+const base = `http://127.0.0.1:${server.address().port}/`;
+const MAP = [
+  [/tasks-vision@[\d.]+\/vision_bundle\.mjs/, 'vision_bundle.mjs'], [/tasks-vision@[\d.]+\/wasm\/(.+)$/, 'wasm/$1'], [/opencv\.js$/, 'opencv.js'],
+  [/hand_landmarker\.task$/, 'hand_landmarker.task'], [/selfie_segmenter\.tflite$/, 'selfie_segmenter.tflite'],
+];
+let failed = 0;
+const check = (name, ok, detail = '') => { console.log((ok ? 'PASS ' : 'FAIL ') + name + (detail ? '  ' + detail : '')); if (!ok) failed++; };
+
+const browser = await chromium.launch({ executablePath: CHROME, args: ['--no-sandbox', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream',
+  `--use-file-for-fake-video-capture=${EDN_CAM}`, '--autoplay-policy=no-user-gesture-required', '--enable-unsafe-swiftshader', '--use-angle=swiftshader', '--ignore-gpu-blocklist'] });
+async function open(hash = '') {
+  const page = await browser.newPage({ viewport: { width: 430, height: 860 } });
+  page.on('pageerror', (e) => check('no page error', false, e.message));
+  if (EDN_CDN) {
+    await page.route(/^https:\/\/(cdn\.jsdelivr\.net|storage\.googleapis\.com)\//, (route) => {
+      const url = route.request().url();
+      for (const [re, to] of MAP) { const m = url.match(re); if (m) { const f = path.join(EDN_CDN, to.replace('$1', m[1] || ''));
+        return route.fulfill({ status: 200, body: fs.readFileSync(f), headers: { 'content-type': TYPES[path.extname(f)] || 'application/octet-stream', 'access-control-allow-origin': '*' } }); } }
+      return route.abort();
+    });
+  }
+  await page.goto(base + hash);
+  return page;
+}
+const frame0 = (page) => page.evaluate(() => { const f = window.__edn.frames[0]; return f && { found: f.found, mode: f.st.mode, t: f.st.t, alpha: f.st.alpha, finger: f.finger, mask: !!f.cfg.mask }; });
+const until = async (page, fn, ms = 20000) => { const end = Date.now() + ms; while (Date.now() < end) { const v = await fn(); if (v) return v; await page.waitForTimeout(150); } return null; };
+
+// 1. a crafted pack link must not put HTML on the page
+{
+  const evil = Buffer.from(JSON.stringify({ frames: [{ name: '<img src=x onerror="window.__pwned=1">', image: 'https://127.0.0.1:1/a.jpg', clip: 'https://127.0.0.1:1/a.mp4' }] })).toString('base64url');
+  const page = await open('#p=' + evil);
+  await page.waitForTimeout(1500);
+  const r = await page.evaluate(() => ({ pwned: !!window.__pwned, imgs: document.querySelectorAll('#packs img, #status img').length }));
+  check('a pack name with HTML stays text', !r.pwned && r.imgs === 0);
+  await page.close();
+}
+
+// 2. the whole flow
+const page = await open();
+await page.waitForFunction(() => document.getElementById('status').textContent.includes('Modeller hazır'), null, { timeout: 120000 });
+await page.setInputFiles('#files', fs.readdirSync(EDN_PACK).filter((f) => /\.(jpe?g|png|mp4|json)$/i.test(f)).map((f) => path.join(EDN_PACK, f)));
+await page.waitForFunction(() => !document.getElementById('start').disabled, null, { timeout: 30000 });
+await page.click('#start');
+check('the frame is found from its own picture', !!(await until(page, async () => (await frame0(page))?.found)));
+check('a hand is tracked', !!(await until(page, () => page.evaluate(() => window.__edn.hands.length > 0))));
+const inflating = await until(page, async () => { const f = await frame0(page); return f && f.mode === 'inflate' && f.t > 0.2 && f; });
+check('a finger near the hotspot drags the clip forward', !!inflating, inflating ? `t=${inflating.t.toFixed(2)}` : '');
+
+// the clip must show its picture from the first drawn frame, never a blank rectangle
+{
+  const spread = await page.evaluate(async () => {
+    const S = window.__edn, f = S.frames[0];
+    S.useMotionMask = false; const img = new Image(); img.src = S.snap(); await img.decode(); S.useMotionMask = true;
+    const c = document.createElement('canvas'); c.width = S.W; c.height = S.H; const x = c.getContext('2d'); x.drawImage(img, 0, 0);
+    const xs = f.quad.map((q) => q[0]), ys = f.quad.map((q) => q[1]);
+    const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+    const d = x.getImageData(x0 + (x1 - x0) * 0.55, y0 + (y1 - y0) * 0.1, (x1 - x0) * 0.35, (y1 - y0) * 0.25).data;
+    let m = 0, n = d.length / 4; for (let i = 0; i < d.length; i += 4) m += d[i + 1]; m /= n;
+    let v = 0; for (let i = 0; i < d.length; i += 4) v += (d[i + 1] - m) ** 2;
+    return Math.sqrt(v / n);
+  });
+  check('the clip shows its picture, not a blank rectangle', spread > 12, `spread ${spread.toFixed(1)}`);
+}
+
+// the motion mask keeps the picture's border real: there the output equals the camera
+if ((await frame0(page)).mask) {
+  const diff = await page.evaluate(async () => {
+    const S = window.__edn, f = S.frames[0];
+    const img = new Image(); img.src = S.snap(); await img.decode();
+    const c = document.createElement('canvas'); c.width = S.W; c.height = S.H; const x = c.getContext('2d'); x.drawImage(img, 0, 0);
+    const cam = document.createElement('canvas'); cam.width = S.W; cam.height = S.H; const y = cam.getContext('2d'); y.drawImage(document.querySelector('video') || S.frames[0].video, 0, 0);
+    const at = (u, v) => { const w = f.H[6] * u + f.H[7] * v + f.H[8]; return [Math.round((f.H[0] * u + f.H[1] * v + f.H[2]) / w), Math.round((f.H[3] * u + f.H[4] * v + f.H[5]) / w)]; };
+    const px = (ctx, [X, Y]) => ctx.getImageData(X - 2, Y - 2, 5, 5).data.reduce((s, v, i) => s + (i % 4 === 3 ? 0 : v), 0) / 75;
+    S.useMotionMask = true; const on = px(x, at(0.5, 0.955));
+    S.useMotionMask = false; const img2 = new Image(); img2.src = S.snap(); await img2.decode(); x.drawImage(img2, 0, 0); const off = px(x, at(0.5, 0.955));
+    S.useMotionMask = true;
+    return { on, off };
+  });
+  check('with the motion mask the border differs from a full overlay', Math.abs(diff.on - diff.off) > 1, JSON.stringify(diff));
+}
+
+// the person mask: the portrait is artwork, the body in the picture's foreground is not
+const occ = await until(page, () => page.evaluate(() => {
+  const S = window.__edn, o = S.occlusion(), f = S.frames[0]; if (!o) return null;
+  const at = (x, y) => o.data[Math.min(o.h - 1, Math.round(y / S.H * o.h)) * o.w + Math.min(o.w - 1, Math.round(x / S.W * o.w))];
+  const w = f.H[6] * 0.55 + f.H[7] * 0.42 + f.H[8], fx = (f.H[0] * 0.55 + f.H[1] * 0.42 + f.H[2]) / w, fy = (f.H[3] * 0.55 + f.H[4] * 0.42 + f.H[5]) / w;
+  let body = 0; for (let i = 0; i < o.data.length; i++) body += o.data[i] > 128 ? 1 : 0;
+  return { face: at(fx, fy), bodyShare: body / o.data.length };
+}));
+check('the face in the print is not masked as a person', occ && occ.face === 0, JSON.stringify(occ));
+check('the real person is masked', occ && occ.bodyShare > 0.05, occ ? `share ${occ.bodyShare.toFixed(2)}` : '');
+
+// touching the hotspot pops, the clip plays out and the frame rests
+await page.evaluate(() => { const f = window.__edn.frames[0]; f.cfg.hs.x = f.finger.u; f.cfg.hs.y = f.finger.v; });
+check('touching the hotspot pops', !!(await until(page, async () => ['pop', 'cool'].includes((await frame0(page)).mode))));
+check('the clip plays out and the frame rests', !!(await until(page, async () => (await frame0(page)).mode === 'cool', 40000)));
+
+// recording with the skeleton off
+await page.click('#skel'); await page.click('#rec'); await page.waitForTimeout(2500); await page.click('#rec');
+const size = await until(page, () => page.evaluate(() => window.__edn.lastBlob && window.__edn.lastBlob.size));
+check('a recording is produced', size > 10000, `${size} bytes`);
+
+// "Ölç"
+await page.click('#bench');
+const rows = await until(page, () => page.evaluate(() => window.__edn.benchRows), 60000);
+check('the measurement reports four phases', rows && rows.length === 4, rows ? rows.map((r) => `${r.name} ${r.fps.toFixed(1)}`).join(' | ') : '');
+check('the app is restored after measuring', await page.evaluate(() => window.__edn.force.hand === true && window.__edn.force.seg === null));
+
+await page.close();
+
+// 3. a picture without a clip: found the same way, and a finger stirs ripples in it
+{
+  const still = await open();
+  await still.waitForFunction(() => document.getElementById('status').textContent.includes('Modeller hazır'), null, { timeout: 120000 });
+  // the photo is given the way a phone hands it over: far larger than the picture needs to be
+  const small = fs.readFileSync(path.join(EDN_PACK, fs.readdirSync(EDN_PACK).find((f) => /\.jpe?g$/i.test(f)))).toString('base64');
+  const big = await still.evaluate(async (b64) => {
+    const img = new Image(); img.src = 'data:image/jpeg;base64,' + b64; await img.decode();
+    const c = document.createElement('canvas'); c.width = 4200; c.height = Math.round(4200 * img.height / img.width);
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    const blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.8));
+    const bytes = new Uint8Array(await blob.arrayBuffer()); let s = ''; for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return btoa(s);
+  }, small);
+  await still.setInputFiles('#files', { name: 'cici.jpg', mimeType: 'image/jpeg', buffer: Buffer.from(big, 'base64') });
+  await still.waitForFunction(() => !document.getElementById('start').disabled, null, { timeout: 30000 });
+  const fill = await still.evaluate(() => { const f = window.__edn.frames[0]; return { photo: f.img.naturalWidth, fill: f.fill ? Math.max(f.fill.width, f.fill.height) : null }; });
+  check('a phone-sized photo is kept small enough to draw', fill.photo === 4200 && fill.fill !== null && fill.fill <= 1024, JSON.stringify(fill));
+  check('a picture alone is listed as a frame without a clip', (await still.textContent('#packs')).includes('klipsiz'), await still.textContent('#packs'));
+  await still.click('#start');
+  check('a picture without a clip is found on the wall', !!(await until(still, async () => (await frame0(still))?.found)));
+  const stirred = await until(still, () => still.evaluate(() => { const f = window.__edn.frames[0]; return f.ripple && f.ripple.strength > 0.1 && f.st.alpha > 0.5 && f.ripple; }));
+  check('a finger over it starts a ripple', !!stirred, stirred ? `strength ${stirred.strength.toFixed(2)}` : '');
+  const moved = await still.evaluate(async () => {
+    const S = window.__edn, f = S.frames[0];
+    const grab = async () => { const img = new Image(); img.src = S.snap(); await img.decode(); const c = document.createElement('canvas'); c.width = S.W; c.height = S.H; const x = c.getContext('2d'); x.drawImage(img, 0, 0);
+      const xs = f.quad.map((q) => q[0]), ys = f.quad.map((q) => q[1]); const x0 = Math.min(...xs), y0 = Math.min(...ys);
+      return x.getImageData(x0, y0, Math.max(...xs) - x0, Math.max(...ys) - y0).data; };
+    const keep = f.ripple, alpha = f.st.alpha;
+    f.ripple = { ...keep, strength: 1 }; f.st.alpha = 1; const a = await grab();
+    f.ripple = { ...keep, strength: 0 }; const flat = await grab();
+    f.st.alpha = 0; const bare = await grab(); const again = await grab();
+    f.ripple = keep; f.st.alpha = alpha;
+    const diff = (p, q) => { let s = 0; for (let i = 0; i < p.length; i += 4) s += Math.abs(p[i] - q[i]) + Math.abs(p[i + 1] - q[i + 1]) + Math.abs(p[i + 2] - q[i + 2]); return s / (p.length / 4 * 3); };
+    return { ripple: diff(a, flat), overlay: diff(flat, bare), camera: diff(bare, again) };
+  });
+  check('the ripple moves the picture on screen', moved.ripple > 1.5, `mean difference ${moved.ripple.toFixed(2)}`);
+  check('at rest nothing changes on screen', moved.overlay < moved.camera + 1.5, `mean difference ${moved.overlay.toFixed(2)}, camera alone ${moved.camera.toFixed(2)}`);
+  await still.close();
+}
+
+await browser.close(); server.close();
+console.log(failed ? `${failed} failed` : 'all passed');
+process.exit(failed ? 1 : 0);

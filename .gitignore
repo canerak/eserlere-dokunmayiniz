@@ -1,0 +1,8 @@
+node_modules
+pack/
+*.mp4
+*.mov
+*.y4m
+.DS_Store
+__pycache__/
+*.pyc

@@ -1,0 +1,51 @@
+# Eserlere Dokunmayınız!
+
+*"Please do not touch the artworks."* A camera mirror in which your hands play with the framed pictures on your wall. Reach for a print and it reacts: a bubble swells as your finger gets close and pops when you touch it, notes play depending on where you touch.
+
+Early test. It runs entirely in the browser. The camera image never leaves the device.
+
+## How it works
+
+- Every frame on the wall has a small pack: a straight-on photo of the picture (`name.jpg`) and, optionally, a short clip that starts on the same picture (`name.mp4`) and timing and hotspot settings (`name.json`).
+- A picture without a clip still plays: a finger stirs ripples in it and it sounds notes. The ripples are made from the camera's own image of the picture, so nothing changes on screen until you reach for it.
+- When the camera starts, the page finds each frame in the image by its own picture, so the camera can stand anywhere and the light can change.
+- The clip is warped onto the frame in perspective, matched to the room's light, and your hand and body stay in front of it.
+- The screen shows a mirror; the recording is saved the right way round.
+
+## Pack settings (`name.json`)
+
+```json
+{
+  "hotspot": { "x": 0.30, "y": 0.46, "r0": 0.11, "r1": 0.19, "reach": 0.55 },
+  "inflateEnd": 1.9,
+  "popAt": 1.96,
+  "scale": [261.63, 293.66, 329.63, 392.0, 440.0]
+}
+```
+
+`x`, `y` are the hotspot's place on the picture (0 to 1). Within `reach`, the clip follows your finger up to `inflateEnd` seconds; touching the hotspot (radius growing from `r0` to `r1`) plays the clip from `popAt` to the end. `scale` sets the notes a frame plays.
+
+Artworks and clips are not part of this repository; each person brings their own.
+
+## Built with
+
+[MediaPipe Tasks Vision](https://github.com/google-ai-edge/mediapipe) (hand landmarks, person segmentation) and [OpenCV.js](https://opencv.org) (finding the frames), both Apache-2.0.
+
+## Making a pack
+
+1. Open `editor.html` (it is served next to the app). Choose a photo of the picture on the wall, drag the four corners onto it and tap where a hand should set it off. It saves the flat picture (`cici.jpg`) and the touch point (`cici.json`). The photo never leaves the browser.
+2. Make a clip whose first frame is that flat picture.
+3. Fit the clip to the picture:
+
+```
+python3 tools/make_pack.py --photo cici.jpg --clip raw.mp4 --name cici --out pack/ --settings cici.json
+```
+
+The tool lines the clip up with the photo, matches its colours, cuts it where it comes back to the picture, marks the part that actually moves (only that part is drawn over the wall) and encodes it so a finger can drag it back and forth. The touch point can also be given as `--hotspot x,y,r0,r1`. It needs Python with `opencv-python` and `numpy`, and `ffmpeg`.
+
+## Development
+
+- `npm test` runs the unit tests (Node 22 or newer, no dependencies).
+- `python3 -m unittest tests/test_make_pack.py` checks the pack tool.
+- `tests/e2e/run.mjs` runs the whole flow in headless Chrome with a fake camera, and `tests/e2e/editor.mjs` the preparation page; the header of each file says what it needs.
+- There is no build step: `index.html`, `editor.html` and `src/` are served as they are.
