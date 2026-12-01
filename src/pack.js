@@ -5,11 +5,15 @@ const VOICES = ['string', 'bell', 'wood'];
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
-/** Pair picked files by name: cici.jpg (+ cici.mp4, cici.m4a, cici.json) → one frame. Anything without its picture is left out. */
+/**
+ * Pair picked files by name: cici.jpg (+ cici.mp4, cici.m4a, cici.json) → one frame. Anything without its picture is left out,
+ * and so is a start frame (cici.start.jpg, made for generating the clip), should it be picked along with the pack.
+ */
 export function groupFiles(files) {
   const groups = new Map();
   for (const f of files) {
     const stem = f.name.replace(/\.[^.]+$/, '').toLowerCase();
+    if (stem.endsWith('.start')) continue;
     const g = groups.get(stem) || { name: stem };
     const type = f.type || '';
     if (type.startsWith('image/') || IMAGE.test(f.name)) g.img = f;
@@ -55,6 +59,19 @@ function decodeMask(m) {
   return bytes.length === w * h ? { w, h, data: bytes } : null;
 }
 
+const SIDES = ['left', 'top', 'right', 'bottom'];
+
+/**
+ * How far the clip reaches past the picture on each side, in picture widths (left, right) and heights (top, bottom).
+ * Null when it stays inside the picture.
+ */
+function decodeSpill(sp) {
+  if (!sp || typeof sp !== 'object') return null;
+  const out = {};
+  for (const k of SIDES) out[k] = clamp(num(sp[k]) ?? 0, 0, 3);
+  return SIDES.some((k) => out[k] > 0) ? out : null;
+}
+
 /** Turn whatever a settings file holds into values the app can rely on, fitted to the clip's length. */
 export function normalizeSettings(cfg, duration) {
   const c = cfg && typeof cfg === 'object' ? cfg : {};
@@ -68,5 +85,7 @@ export function normalizeSettings(cfg, duration) {
   const popAt = clamp(num(c.popAt) ?? inflateEnd, 0, Math.max(0, dur - 0.05));
   // notes come from one scale for the whole wall (sound.js); a frame only picks the instrument
   const voice = VOICES.includes(c.voice) ? c.voice : 'string';
-  return { hs, inflateEnd, popAt, voice, mask: decodeMask(c.mask) };
+  // hits: how many pixel shots the frame fires at the other frames on the wall when it is touched
+  const hits = Math.round(clamp(num(c.hits) ?? 0, 0, 12));
+  return { hs, inflateEnd, popAt, voice, mask: decodeMask(c.mask), spill: decodeSpill(c.spill), hits };
 }

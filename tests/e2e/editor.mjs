@@ -106,6 +106,34 @@ const jpg = fs.readFileSync(await dl.path());
 check('the picture is saved as a JPEG under the same name', dl.suggestedFilename() === 'cici-balon.jpg' && jpg[0] === 0xff && jpg[1] === 0xd8 && jpg.length > 20000, `${dl.suggestedFilename()} ${jpg.length} bytes`);
 check('the saved picture carries no camera data', !jpg.includes(Buffer.from('Exif')) && !jpg.includes(Buffer.from('http://ns.adobe.com')));
 
+// a clip that reaches past the picture: the start frame takes the wall around it
+check('no start frame is offered while the clip stays inside the picture', await page.evaluate(() => document.getElementById('start').hidden && document.getElementById('saveStart').hidden));
+await page.fill('#spillBottom', '100'); await page.dispatchEvent('#spillBottom', 'change');
+await page.fill('#spillLeft', '50'); await page.dispatchEvent('#spillLeft', 'change');
+const start = await page.evaluate(() => {
+  const E = window.__editor, { w, h, data } = E.start, f = E.flat;
+  // the picture inside the start frame, compared with the flat picture at the same size
+  const x0 = Math.round(w / 3), pw = Math.round(w * 2 / 3), ph = Math.round(h / 2);
+  const c = document.createElement('canvas'); c.width = pw; c.height = ph;
+  const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(E.flatCanvas, 0, 0, pw, ph);
+  const a = g.getImageData(0, 0, pw, ph).data;
+  let sum = 0, n = 0;
+  for (let y = 4; y < ph - 4; y += 3) for (let x = 4; x < pw - 4; x += 3) {
+    const i = (y * pw + x) * 4, j = (y * w + x0 + x) * 4;
+    for (let k = 0; k < 3; k++) { sum += Math.abs(a[i + k] - data[j + k]); n++; }
+  }
+  const last = ((h - 2) * w + Math.round(w / 2)) * 4;
+  return { w, h, ratio: (w / h) / ((f.w * 1.5) / (f.h * 2)), diff: sum / n, bottom: Array.from(data.slice(last, last + 3)), shown: !document.getElementById('start').hidden };
+});
+check('the start frame is the picture with half a width of wall on the left and a height below', start.shown && Math.abs(start.ratio - 1) < 0.01 && Math.max(start.w, start.h) === 1280, `${start.w}x${start.h}`);
+check('the picture sits inside the start frame unchanged', start.diff < 6, `mean difference ${start.diff.toFixed(2)}`);
+check('where the photo runs out, the wall colour fills in', start.bottom.every((v) => Math.abs(v - 119) < 12), JSON.stringify(start.bottom));
+[dl] = await Promise.all([page.waitForEvent('download'), page.click('#saveJson')]);
+const withSpill = JSON.parse(fs.readFileSync(await dl.path(), 'utf8'));
+check('the settings file says how far the clip reaches', JSON.stringify(withSpill.spill) === JSON.stringify({ left: 0.5, top: 0, right: 0, bottom: 1 }), JSON.stringify(withSpill.spill));
+[dl] = await Promise.all([page.waitForEvent('download'), page.click('#saveStart')]);
+check('the start frame downloads beside the pack, named so the app leaves it out', dl.suggestedFilename() === 'cici-balon.start.jpg', dl.suggestedFilename());
+
 await browser.close(); server.close();
 console.log(failed ? `${failed} failed` : 'all passed');
 process.exit(failed ? 1 : 0);

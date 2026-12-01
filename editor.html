@@ -64,12 +64,26 @@
     <div class="slider"><label for="reach">Uyanma mesafesi</label><input id="reach" type="range" min="0.15" max="1.2" step="0.01"><output id="reachv"></output></div>
   </section>
 
+  <section id="spillStep" hidden>
+    <h2>4 · Taşma payı <span class="dim">(isteğe bağlı)</span></h2>
+    <p>Klip resmin dışına, duvara taşacaksa ne kadar taşacağını yaz: resmin genişliğinin ya da yüksekliğinin yüzdesi olarak. Klibi bu payla birlikte üretmek için başlangıç karesini indir; fotoğrafın yetmediği yer duvar rengiyle doldurulur.</p>
+    <div class="row">
+      <label>Üst <input id="spillTop" type="number" min="0" max="300" step="5" value="0" style="width:4.5em"> %</label>
+      <label>Sağ <input id="spillRight" type="number" min="0" max="300" step="5" value="0" style="width:4.5em"> %</label>
+      <label>Alt <input id="spillBottom" type="number" min="0" max="300" step="5" value="0" style="width:4.5em"> %</label>
+      <label>Sol <input id="spillLeft" type="number" min="0" max="300" step="5" value="0" style="width:4.5em"> %</label>
+    </div>
+    <canvas id="start" hidden style="margin-top:12px"></canvas>
+    <p id="startShape" class="dim" style="margin-top:8px"></p>
+  </section>
+
   <section id="saveStep" hidden>
-    <h2>4 · İndir</h2>
+    <h2>5 · İndir</h2>
     <div class="row">
       <label>Ad <input id="name" type="text" size="18" autocomplete="off"></label>
       <button id="saveJpg" class="primary">Fotoğrafı indir</button>
       <button id="saveJson">Ayarı indir</button>
+      <button id="saveStart" hidden>Başlangıç karesini indir</button>
     </div>
     <p class="dim" style="margin-top:12px">Aynı adı taşıyan dosyalar bir çerçeve olur: <code id="names"></code></p>
   </section>

@@ -6,6 +6,14 @@
 Writes <name>.jpg, <name>.mp4 and <name>.json into --out, and <name>.m4a when the clip has sound.
 Needs opencv-python, numpy and ffmpeg.
 
+A clip that reaches past the picture onto the wall is made from the start frame the preparation page saves
+(<name>.start.jpg: the picture with wall around it), and the settings file says how far it reaches:
+
+    python3 tools/make_pack.py --photo cici.jpg --start cici.start.jpg --clip raw.mp4 --name cici --out pack/ --settings cici.json
+
+Such a clip is lined up, coloured and cut against the start frame, and the app draws it only where it differs from its
+own first frame, so it needs no motion mask.
+
 What it does to the clip, so it sits on the real picture without a seam:
   1. lines the clip's first frame up with the photo (clips come back slightly shifted and scaled),
   2. matches its colours to the photo,
@@ -20,7 +28,9 @@ import cv2
 import numpy as np
 
 WIDTH = 768          # working size of the picture
-CLIP_WIDTH = 576     # size of the clip in the pack
+CLIP_WIDTH = 576     # size of the clip in the pack (the picture's share of it, for a clip that reaches past it)
+WIDE_MAX = 1280      # a clip that reaches past its picture is kept at most this wide
+SIDES = ('left', 'top', 'right', 'bottom')
 MASK_W = 30          # cells across in the motion mask
 FADE_FRAMES = 8
 
@@ -54,7 +64,8 @@ def align_to(photo, frames):
 
 
 def match_colour(photo, frames):
-    a, b = frames[0].reshape(-1, 3).astype(np.float32), photo.reshape(-1, 3).astype(np.float32)
+    # in double precision: over a large frame a single-precision fit loses its way and the colours come out wrong
+    a, b = frames[0].reshape(-1, 3).astype(np.float64), photo.reshape(-1, 3).astype(np.float64)
     fits = [np.polyfit(a[:, c], b[:, c], 1) for c in range(3)]
 
     def apply(f):
@@ -115,9 +126,8 @@ def find_pop(frames, fps, hotspot):
     return (int(np.argmax(jumps[:limit])) + 1) / fps
 
 
-def encode(frames, fps, path):
+def encode(frames, fps, path, cw=CLIP_WIDTH):
     h, w = frames[0].shape[:2]
-    cw = CLIP_WIDTH
     ch = int(round(cw * h / w / 2)) * 2
     ff = subprocess.Popen(['ffmpeg', '-y', '-loglevel', 'error', '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-s', f'{cw}x{ch}', '-r', str(fps), '-i', '-',
                            '-c:v', 'libx264', '-preset', 'slow', '-crf', '20', '-g', '1', '-pix_fmt', 'yuv420p', '-movflags', '+faststart',
@@ -162,6 +172,44 @@ def read_hotspot(numbers, reach, settings_path):
     return None
 
 
+def read_settings(path):
+    """Everything a settings file from the preparation page carries, or an empty dict."""
+    if not path:
+        return {}
+    try:
+        with open(path) as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        sys.exit(f'{path}: not a settings file')
+
+
+def read_spill(text, saved):
+    """How far the clip reaches past the picture, {left, top, right, bottom} in picture sizes, or None: from --spill when given
+    (four numbers: left,top,right,bottom), else from the settings file."""
+    if text:
+        try:
+            values = [float(v) for v in text.split(',')]
+            assert len(values) == 4
+        except (ValueError, AssertionError):
+            sys.exit('--spill wants four numbers: left,top,right,bottom (in picture sizes, e.g. 0,0,0,1 for a picture height below)')
+        spill = dict(zip(SIDES, values))
+    elif isinstance(saved, dict):
+        spill = {k: float(saved.get(k, 0) or 0) for k in SIDES}
+    else:
+        return None
+    spill = {k: min(3.0, max(0.0, v)) for k, v in spill.items()}
+    return spill if any(spill.values()) else None
+
+
+def onto_canvas(hotspot, spill):
+    """The touch point moved from picture coordinates into those of the wider start frame (for finding the reaction)."""
+    if not hotspot or not spill:
+        return hotspot
+    sx, sy = 1 + spill['left'] + spill['right'], 1 + spill['top'] + spill['bottom']
+    return [(spill['left'] + hotspot[0]) / sx, (spill['top'] + hotspot[1]) / sy, hotspot[2] / sx, hotspot[3] / sx]
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--photo', required=True, help='straight-on photo of the picture, cropped to it')
@@ -172,6 +220,8 @@ def main():
     ap.add_argument('--reach', type=float, default=0.55, help='how far from the hotspot a finger starts to act')
     ap.add_argument('--settings', help='settings file saved by editor.html; its touch point is used when --hotspot is left out')
     ap.add_argument('--pop-at', type=float, help='second at which the reaction happens; found automatically when left out')
+    ap.add_argument('--start', help='start frame of a clip that reaches past the picture (<name>.start.jpg from the preparation page)')
+    ap.add_argument('--spill', help='left,top,right,bottom: how far that clip reaches, in picture sizes; read from --settings when left out')
     args = ap.parse_args()
 
     photo = cv2.imread(args.photo)
@@ -179,25 +229,52 @@ def main():
         sys.exit(f'{args.photo}: not an image')
     height = int(round(WIDTH * photo.shape[0] / photo.shape[1] / 2)) * 2
     photo = cv2.resize(photo, (WIDTH, height), interpolation=cv2.INTER_AREA)
-    frames, fps = read_clip(args.clip, (WIDTH, height))
-    frames = match_colour(photo, align_to(photo, frames))
-    frames, start_diff, end_diff = trim_to_photo(photo, frames)
+
+    saved = read_settings(args.settings)
+    spill = read_spill(args.spill, saved.get('spill'))
+    if args.start and not spill:
+        sys.exit('--start is for a clip that reaches past the picture: give --spill, or a settings file that has one')
+    if spill and not args.start:
+        sys.exit('a clip that reaches past the picture is made from its start frame: give --start <name>.start.jpg')
+    # the clip is matched against what it starts on: the picture, or the picture with the wall around it
+    ref = photo
+    clip_width = CLIP_WIDTH
+    if spill:
+        start = cv2.imread(args.start)
+        if start is None:
+            sys.exit(f'{args.start}: not an image')
+        wide = 1 + spill['left'] + spill['right']
+        sw = min(WIDE_MAX, int(round(WIDTH * wide / 2)) * 2)
+        ref = cv2.resize(start, (sw, int(round(sw * start.shape[0] / start.shape[1] / 2)) * 2), interpolation=cv2.INTER_AREA)
+        clip_width = min(WIDE_MAX, int(round(CLIP_WIDTH * wide / 2)) * 2)
+    frames, fps = read_clip(args.clip, (ref.shape[1], ref.shape[0]))
+    frames = match_colour(ref, align_to(ref, frames))
+    frames, start_diff, end_diff = trim_to_photo(ref, frames)
 
     hotspot = read_hotspot(args.hotspot, args.reach, args.settings)
-    pop_at = args.pop_at if args.pop_at is not None else find_pop(frames, fps, hotspot and [hotspot['x'], hotspot['y'], hotspot['r0'], hotspot['r1']])
+    spot = hotspot and [hotspot['x'], hotspot['y'], hotspot['r0'], hotspot['r1']]
+    pop_at = args.pop_at if args.pop_at is not None else find_pop(frames, fps, onto_canvas(spot, spill))
     duration = len(frames) / fps
     pop_at = round(min(pop_at, duration - 0.2), 2)
     settings = {'inflateEnd': round(max(0.1, pop_at - 0.06), 2), 'popAt': pop_at}
     if hotspot:
         settings['hotspot'] = hotspot
-    grid, coverage = motion_mask(frames)
-    if coverage < 0.8:
-        settings['mask'] = {'w': int(grid.shape[1]), 'h': int(grid.shape[0]), 'data': base64.b64encode(grid.tobytes()).decode()}
+    # what the preparation page or an earlier run set and this tool does not decide is kept
+    for key in ('voice', 'hits'):
+        if key in saved:
+            settings[key] = saved[key]
+    coverage = None
+    if spill:
+        settings['spill'] = {k: round(v, 3) for k, v in spill.items()}
+    else:
+        grid, coverage = motion_mask(frames)
+        if coverage < 0.8:
+            settings['mask'] = {'w': int(grid.shape[1]), 'h': int(grid.shape[0]), 'data': base64.b64encode(grid.tobytes()).decode()}
 
     os.makedirs(args.out, exist_ok=True)
     base = os.path.join(args.out, args.name)
     cv2.imwrite(base + '.jpg', photo, [cv2.IMWRITE_JPEG_QUALITY, 93])
-    encode(frames, fps, base + '.mp4')
+    encode(frames, fps, base + '.mp4', clip_width)
     sound = has_sound(args.clip)
     if sound:
         encode_sound(args.clip, duration, FADE_FRAMES / fps, base + '.m4a')
@@ -208,7 +285,9 @@ def main():
 
     print(f'{args.name}: {duration:.2f} s, reaction at {pop_at:.2f} s, ' + ('sound kept' if sound else 'no sound in the clip'))
     print(f'  first frame vs photo {start_diff:.1f}, last frame vs photo {end_diff:.1f} (lower is closer; above 8 the seam may show)')
-    if 'mask' in settings:
+    if spill:
+        print('  the clip reaches past the picture (' + ', '.join(f'{k} {v:g}' for k, v in spill.items() if v) + '); it is drawn only where it moves')
+    elif 'mask' in settings:
         print(f'  the clip moves over {coverage * 100:.0f}% of the picture; the rest stays real')
     else:
         print(f'  the clip changes almost everywhere ({coverage * 100:.0f}%), so no motion mask was written: it will cover the whole picture')

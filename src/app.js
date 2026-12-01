@@ -10,6 +10,7 @@ import { pickFrames, cycleAt } from './scan.js';
 import { look, picturePattern } from './search.js';
 import { describePicture, release, MATCH } from './finder.js';
 import { nextLook, thumbSize } from './locate.js';
+import { planHits, hitState, landed } from './hits.js';
 import { traceOutlines } from './scanner.js';
 import { flatten, outputSize, quadAspect } from './flatten.js';
 import { rasterizeQuads, filterArtworkBlobs } from './personmask.js';
@@ -29,7 +30,7 @@ addEventListener('error', (e) => status('Hata: ' + (e.message || e)));
 addEventListener('unhandledrejection', (e) => status('Hata: ' + ((e.reason && e.reason.message) || e.reason)));
 
 const S = {
-  facing: 'user', res: 720, frames: [], hands: [], W: 0, H: 0, looks: 0, lookSince: 0,
+  facing: 'user', res: 720, frames: [], hands: [], W: 0, H: 0, looks: 0, lookSince: 0, shots: [], shotClock: 0,
   showSkel: true, useSeg: true, useMotionMask: true,
   force: { hand: true, seg: null },                 // "Ölç" overrides; seg null = decide by what is on screen
   t: { hand: 0, seg: 0, find: 0, light: 0, fps: 0, loop: 0 },
@@ -176,32 +177,68 @@ precision highp float; in vec2 vUV; out vec4 o; uniform sampler2D uCam;
 void main(){ o = vec4(texture(uCam, vec2(vUV.x, 1.0 - vUV.y)).rgb, 1.0); }`;
 // The clip is drawn only where it differs from the picture (uMask), in the room's light (uGain, uOff),
 // and never over a real person or the hand (uSeg, uHand).
+// A clip may reach past its picture onto the wall (uSpill: left, top, right, bottom, in picture sizes). Such a clip is
+// drawn only where it differs, right now, from its own first frame (uRest), so the real wall shows everywhere else.
 const FS_CLIP = `#version 300 es
 precision highp float; in vec2 vUV; out vec4 o;
-uniform sampler2D uClip, uSeg, uHand, uMask, uCam; uniform mat3 uHinv, uH; uniform vec2 uSize; uniform vec3 uGain, uOff;
-uniform float uAlpha, uUseSeg, uUseMask, uAspect, uStill; uniform vec4 uRipple;   // ripple: centre xy, strength, phase
+uniform sampler2D uClip, uSeg, uHand, uMask, uCam, uRest; uniform mat3 uHinv, uH; uniform vec2 uSize; uniform vec3 uGain, uOff;
+uniform float uAlpha, uUseSeg, uUseMask, uAspect, uStill, uDiff; uniform vec4 uRipple, uSpill;   // ripple: centre xy, strength, phase
 float covered(vec2 t){ return max(uUseSeg * texture(uSeg, t).r, texture(uHand, t).r); }
+vec2 toClip(vec2 f){ return vec2((f.x + uSpill.x) / (1.0 + uSpill.x + uSpill.z), (f.y + uSpill.y) / (1.0 + uSpill.y + uSpill.w)); }
 void main(){
   vec2 t = vec2(vUV.x, 1.0 - vUV.y);
   vec3 p = uHinv * vec3(t * uSize, 1.0);
   if (p.z <= 0.0) discard;
-  vec2 f = p.xy / p.z; float e = 0.004;
-  float edge = smoothstep(0.0, e, f.x) * smoothstep(0.0, e, f.y) * smoothstep(0.0, e, 1.0 - f.x) * smoothstep(0.0, e, 1.0 - f.y);
+  vec2 f = p.xy / p.z, c = toClip(f); float e = 0.004;
+  float edge = smoothstep(0.0, e, c.x) * smoothstep(0.0, e, c.y) * smoothstep(0.0, e, 1.0 - c.x) * smoothstep(0.0, e, 1.0 - c.y);
   if (edge <= 0.0) discard;
   vec2 d = vec2(f.x - uRipple.x, (f.y - uRipple.y) * uAspect); float r = length(d);
   float wave = uRipple.z * sin(r * 34.0 - uRipple.w) * exp(-r * 2.4) * smoothstep(0.0, 0.04, r);
-  vec2 g = f + vec2(d.x, d.y / uAspect) / max(r, 0.0001) * wave * 0.04;
-  vec3 c = clamp(texture(uClip, g).rgb * uGain + uOff, 0.0, 1.0);
+  vec2 g = f + vec2(d.x, d.y / uAspect) / max(r, 0.0001) * wave * 0.04, gc = toClip(g);
+  vec3 c0 = clamp(texture(uClip, gc).rgb * uGain + uOff, 0.0, 1.0);
   if (uStill > 0.5) {
     // a picture without a clip ripples in the camera's own pixels, so at rest nothing changes on screen;
     // the stored photo only fills in where the rippled pixel would come from behind a hand or a person
     vec3 q = uH * vec3(g, 1.0); vec2 s = q.xy / q.z / uSize;
-    c = mix(texture(uCam, s).rgb, c, covered(s));
+    c0 = mix(texture(uCam, s).rgb, c0, covered(s));
   }
-  c = clamp(c + wave * 0.1, 0.0, 1.0);
+  c0 = clamp(c0 + wave * 0.1, 0.0, 1.0);
   float occ = covered(t);
   float motion = mix(1.0, texture(uMask, f).r, uUseMask);
-  o = vec4(c, uAlpha * edge * (1.0 - occ) * motion);
+  if (uDiff > 0.5) {
+    // compared a little blurred, so the grain of the video does not count as movement
+    vec3 k = abs(texture(uClip, gc, 2.0).rgb - texture(uRest, gc, 2.0).rgb);
+    motion = smoothstep(0.045, 0.11, max(k.r, max(k.g, k.b)));
+  }
+  o = vec4(c0, uAlpha * edge * (1.0 - occ) * motion);
+}`;
+// Pixel shots from a frame that fires (see hits.js): each spot hit breaks into blocks of the camera's own picture,
+// in fewer colours, like old game graphics; a shot in flight is a row of blocks, pink with a white head.
+const FS_HIT = `#version 300 es
+precision highp float; in vec2 vUV; out vec4 o;
+uniform sampler2D uCam; uniform vec2 uSize; uniform vec4 uBlast[6], uBolt[6]; uniform float uBlock;
+void main(){
+  vec2 t = vec2(vUV.x, 1.0 - vUV.y), px = t * uSize;
+  vec4 acc = vec4(0.0);
+  for (int i = 0; i < 6; i++) {
+    vec4 b = uBlast[i];
+    if (b.w <= 0.0 || length(px - b.xy) > b.z) continue;
+    float block = max(2.0, b.w * b.z * 0.22);
+    vec2 cell = (floor(px / block) + 0.5) * block;
+    float a = b.w * (1.0 - smoothstep(b.z * 0.55, b.z, length(cell - b.xy)));
+    vec3 c = floor(texture(uCam, cell / uSize).rgb * 6.0 + 0.5) / 6.0;
+    if (a > acc.a) acc = vec4(c, a);
+  }
+  vec2 cell = (floor(px / uBlock) + 0.5) * uBlock;
+  for (int i = 0; i < 6; i++) {
+    vec4 l = uBolt[i];
+    if (l.x < 0.0) continue;
+    vec2 ab = l.zw - l.xy;
+    float h = clamp(dot(cell - l.xy, ab) / max(dot(ab, ab), 1.0), 0.0, 1.0);
+    if (length(cell - l.xy - ab * h) < uBlock * 0.75) acc = vec4(mix(vec3(1.0, 0.31, 0.85), vec3(1.0), smoothstep(0.6, 1.0, h)), 1.0);
+  }
+  if (acc.a <= 0.0) discard;
+  o = acc;
 }`;
 function program(fs) {
   const make = (type, src) => {
@@ -214,10 +251,10 @@ function program(fs) {
   gl.bindAttribLocation(p, 0, 'p'); gl.linkProgram(p);
   if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
   const u = {};
-  for (const n of ['uCam', 'uClip', 'uSeg', 'uHand', 'uMask', 'uHinv', 'uSize', 'uGain', 'uOff', 'uAlpha', 'uUseSeg', 'uUseMask', 'uAspect', 'uRipple', 'uCam', 'uH', 'uStill']) u[n] = gl.getUniformLocation(p, n);
+  for (const n of ['uCam', 'uClip', 'uSeg', 'uHand', 'uMask', 'uHinv', 'uSize', 'uGain', 'uOff', 'uAlpha', 'uUseSeg', 'uUseMask', 'uAspect', 'uRipple', 'uH', 'uStill', 'uRest', 'uSpill', 'uDiff', 'uBlast', 'uBolt', 'uBlock']) u[n] = gl.getUniformLocation(p, n);
   return { p, u };
 }
-const P_CAM = program(FS_CAM), P_CLIP = program(FS_CLIP);
+const P_CAM = program(FS_CAM), P_CLIP = program(FS_CLIP), P_HIT = program(FS_HIT);
 gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
 gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
 gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
@@ -350,6 +387,25 @@ function onSegmented(result) {
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, w, h, 0, gl.RED, gl.UNSIGNED_BYTE, lastOcclusion);
 }
 
+// ---------- pixel shots from a frame that fires at the others ----------
+function fire(fr, now) {
+  const q = fr.quad, from = [(q[0][0] + q[1][0]) / 2, (q[0][1] + q[1][1]) / 2];
+  const targets = S.frames.filter((f) => f !== fr && f.found).map((f) => ({ quad: f.quad, id: S.frames.indexOf(f) }));
+  S.shots = planHits(from, targets, fr.cfg.hits, now / 1000 + 0.35);
+  S.shotClock = now / 1000;
+}
+// each shot that lands sounds a note on the frame it hit, in that frame's own voice
+function hitSounds(now) {
+  if (!S.shots.length) return;
+  for (const s of landed(S.shots, S.shotClock, now / 1000)) {
+    const f = S.frames[s.id];
+    if (!f || !f.found) continue;
+    const [u, v] = Hm.apply(f.Hinv, s.to[0], s.to[1]);
+    A.pluck(s.id, { cx: Math.min(3, Math.max(0, Math.floor(u * 4))), cy: Math.min(3, Math.max(0, Math.floor(v * 4))) }, f.cfg.voice);
+  }
+  S.shotClock = now / 1000;
+}
+
 // ---------- fingers → frames ----------
 function updateFrames(now, dt) {
   const tips = S.hands.map((lm) => [lm[8].x * S.W, lm[8].y * S.H]);
@@ -374,7 +430,7 @@ function updateFrames(now, dt) {
     if (act.seek !== null) vid.currentTime = act.seek;
     if (act.play) vid.play().catch(() => {});
     if (act.pause) vid.pause();
-    if (act.pop) { if (fr.sound) A.playClip(fr, act.seek ?? fr.cfg.popAt); else A.pop(); log('pop', fr.name); }
+    if (act.pop) { if (fr.sound) A.playClip(fr, act.seek ?? fr.cfg.popAt); else A.pop(); log('pop', fr.name); if (fr.cfg.hits) fire(fr, now); }
     if (act.pluck) A.pluck(S.frames.indexOf(fr), act.pluck, fr.cfg.voice);
     // while the finger pulls, the clip's own sound follows it; a clip without sound gets a stretched tone instead
     if (fr.st.mode === 'inflate') {
@@ -395,14 +451,19 @@ function render() {
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, cam);
   gl.uniform1i(P_CAM.u.uCam, 0); gl.drawArrays(gl.TRIANGLES, 0, 3);
   // a clip is drawn only once one of its frames has reached the GPU: while it is still seeking there is nothing to show
-  for (const fr of S.frames) if (!fr.hasFrame) uploadClip(fr);
-  const active = S.frames.filter((f) => f.found && f.hasFrame && f.st.alpha > 0.01);
-  if (!active.length) return;
+  for (const fr of S.frames) if (!fr.hasFrame || (fr.video && fr.cfg.spill && !fr.restTex)) uploadClip(fr);
+  // a clip that reaches onto the wall waits for its first frame to be kept, which tells its movement from the wall
+  // (a picture without a clip ripples inside itself, whatever its settings say about reaching past it)
+  const active = S.frames.filter((f) => f.found && f.hasFrame && f.st.alpha > 0.01 && (!f.video || !f.cfg.spill || f.restTex));
+  if (active.length) drawClips(active);
+  drawHits();
+}
+function drawClips(active) {
   gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, T_HAND);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, handCv);
   gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.useProgram(P_CLIP.p);
   const u = P_CLIP.u;
-  gl.uniform1i(u.uClip, 0); gl.uniform1i(u.uSeg, 1); gl.uniform1i(u.uHand, 2); gl.uniform1i(u.uMask, 3); gl.uniform1i(u.uCam, 4);
+  gl.uniform1i(u.uClip, 0); gl.uniform1i(u.uSeg, 1); gl.uniform1i(u.uHand, 2); gl.uniform1i(u.uMask, 3); gl.uniform1i(u.uCam, 4); gl.uniform1i(u.uRest, 5);
   gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, T_CAM);
   gl.uniform2f(u.uSize, S.W, S.H); gl.uniform1f(u.uUseSeg, S.useSeg ? 1 : 0);
   gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, T_SEG);
@@ -414,6 +475,10 @@ function render() {
     uploadClip(fr);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, fr.tex);
     gl.uniform1f(u.uUseMask, mask && S.useMotionMask ? 1 : 0);
+    const sp = fr.video ? fr.cfg.spill : null;
+    gl.uniform4f(u.uSpill, sp ? sp.left : 0, sp ? sp.top : 0, sp ? sp.right : 0, sp ? sp.bottom : 0);
+    gl.uniform1f(u.uDiff, sp && S.useMotionMask ? 1 : 0);
+    gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D, fr.restTex || T_WHITE);
     const h = fr.Hinv;
     gl.uniformMatrix3fv(u.uHinv, false, [h[0], h[3], h[6], h[1], h[4], h[7], h[2], h[5], h[8]]);
     gl.uniform3fv(u.uGain, fr.gain); gl.uniform3fv(u.uOff, fr.off); gl.uniform1f(u.uAlpha, fr.st.alpha);
@@ -424,6 +489,20 @@ function render() {
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 }
+// the pixel shots in flight and the spots they have hit
+function drawHits() {
+  if (!S.shots.length) return;
+  const st = hitState(S.shots, performance.now() / 1000);
+  if (st.done) { S.shots = []; return; }
+  const blast = new Float32Array(24), bolt = new Float32Array(24).fill(-1);
+  st.blasts.slice(0, 6).forEach((b, i) => blast.set([b.at[0], b.at[1], b.radius, b.k], i * 4));
+  st.bolts.slice(0, 6).forEach((b, i) => bolt.set([b.a[0], b.a[1], b.b[0], b.b[1]], i * 4));
+  gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.useProgram(P_HIT.p);
+  gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, T_CAM);
+  gl.uniform1i(P_HIT.u.uCam, 4); gl.uniform2f(P_HIT.u.uSize, S.W, S.H);
+  gl.uniform4fv(P_HIT.u.uBlast, blast); gl.uniform4fv(P_HIT.u.uBolt, bolt); gl.uniform1f(P_HIT.u.uBlock, Math.max(3, S.W / 200));
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+}
 function uploadClip(fr) {
   if (fr.video ? fr.video.readyState < 2 : fr.hasFrame) return;   // a picture without a clip is uploaded once
   gl.activeTexture(gl.TEXTURE0);
@@ -432,6 +511,12 @@ function uploadClip(fr) {
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, fr.video || fr.fill);
   gl.generateMipmap(gl.TEXTURE_2D); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);   // no grain when drawn small
   fr.hasFrame = true;
+  // a clip that reaches onto the wall keeps its first frame, the picture and wall at rest, to tell what moves
+  if (fr.video && fr.cfg.spill && !fr.restTex && !fr.video.seeking && fr.video.currentTime < 0.001) {
+    fr.restTex = texture();
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, fr.video);
+    gl.generateMipmap(gl.TEXTURE_2D); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  }
 }
 const BONES = [[0, 1], [1, 2], [2, 3], [3, 4], [0, 5], [5, 6], [6, 7], [7, 8], [5, 9], [9, 10], [10, 11], [11, 12], [9, 13], [13, 14], [14, 15], [15, 16], [13, 17], [17, 18], [18, 19], [19, 20], [0, 17]];
 let overlayDirty = false;
@@ -554,7 +639,7 @@ function loop(now) {
   const wait = S.frames.some((f) => !f.found) ? nextLook(S.looks, now - S.lookSince) : null;
   if (wait !== null && now - lastFind > wait) { lastFind = now; S.looks++; findFrames(); }
   else if (now - lastLight > 1000) { lastLight = now; refreshLight(); }
-  if (!S.scan) updateFrames(now, dt);
+  if (!S.scan) { updateFrames(now, dt); hitSounds(now); }
   render(); overlay();
   if (recorder && S.recWithOverlay) { rctx.drawImage(glc, 0, 0); if (S.showSkel) rctx.drawImage(ov, 0, 0); }
   count('loop', performance.now() - t0);
@@ -570,6 +655,7 @@ function loop(now) {
 // for tests: draw and read back within one task (the drawing surface is not kept between frames)
 S.snap = () => { render(); return glc.toDataURL('image/jpeg', 0.85); };
 S.occlusion = () => (lastOcclusion ? { w: segCv.width, h: segCv.height, data: Array.from(lastOcclusion) } : null);
+S.fire = (name) => { const fr = S.frames.find((f) => f.name === name && f.found); if (fr) fire(fr, performance.now()); return !!fr; };
 
 // ---------- without a pack: find the frames on the wall ----------
 // the camera's own view of each frame becomes its picture, so the rest of the app works as with a photo

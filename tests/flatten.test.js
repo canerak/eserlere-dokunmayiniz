@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { apply, squareToQuad } from '../src/homography.js';
-import { quadAspect, parseAspect, outputSize, flatten, hotspotSettings, safeName } from '../src/flatten.js';
+import { quadAspect, parseAspect, outputSize, flatten, hotspotSettings, safeName, wallColour, spillArea } from '../src/flatten.js';
 import { normalizeSettings } from '../src/pack.js';
 
 const near = (a, b, eps = 1e-6) => assert.ok(Math.abs(a - b) < eps, `${a} != ${b}`);
@@ -114,4 +114,53 @@ test('safeName makes a file name that pairs with the clip', () => {
   assert.equal(safeName('IMG_4821.heic'), 'img-4821');
   assert.equal(safeName('  '), 'cerceve');
   assert.equal(safeName('İstanbul Haritası'), 'istanbul-haritasi');
+});
+
+// a 40 by 40 photo: grey wall, a red 20 by 20 picture in the middle
+function wallPhoto() {
+  const w = 40, h = 40, px = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = (y * w + x) * 4, inside = x >= 10 && x < 30 && y >= 10 && y < 30;
+    px.set(inside ? [220, 30, 30, 255] : [200, 200, 190, 255], i);
+  }
+  return px;
+}
+const quad20 = [[10, 10], [30, 10], [30, 30], [10, 30]];
+const at = (px, w, x, y) => Array.from(px.slice((y * w + x) * 4, (y * w + x) * 4 + 3));
+
+test('a wider area takes the wall around the picture too, with the picture where the margins say', () => {
+  const out = flatten(wallPhoto(), 40, 40, quad20, 40, 20, { area: spillArea({ left: 0.5, right: 0.5 }) });
+  assert.deepEqual(at(out, 40, 20, 10), [220, 30, 30], 'the middle is the picture');
+  assert.deepEqual(at(out, 40, 2, 10), [200, 200, 190], 'the left margin is wall');
+  assert.deepEqual(at(out, 40, 37, 10), [200, 200, 190], 'and so is the right one');
+});
+
+test('past the edge of the photo the wall colour fills in, instead of the edge being stretched', () => {
+  const photo = wallPhoto();
+  for (let y = 0; y < 40; y++) photo.set([0, 0, 255, 255], (y * 40 + 39) * 4);   // a blue line along the right edge
+  const area = spillArea({ right: 2 }), fill = [200, 200, 190];
+  const stretched = flatten(photo, 40, 40, quad20, 60, 20, { area });
+  const filled = flatten(photo, 40, 40, quad20, 60, 20, { area, fill });
+  assert.deepEqual(at(stretched, 60, 59, 10), [0, 0, 255]);
+  assert.deepEqual(at(filled, 60, 59, 10), [200, 200, 190]);
+});
+
+test('the wall colour comes from the edge of the photo, not the picture in it', () => {
+  assert.deepEqual(wallColour(wallPhoto(), 40, 40), [200, 200, 190]);
+});
+
+test('with the corners, the wall colour comes from around the frame, not from whatever is at the edge of the photo', () => {
+  // 100 by 100: brown furniture along the photo's edge, white wall around a 40 by 40 picture with a dark frame
+  const w = 100, px = new Uint8ClampedArray(w * w * 4);
+  for (let y = 0; y < w; y++) for (let x = 0; x < w; x++) {
+    const edge = x < 12 || x >= 88 || y < 12 || y >= 88, frame = x >= 27 && x < 73 && y >= 27 && y < 73, pic = x >= 30 && x < 70 && y >= 30 && y < 70;
+    px.set(pic ? [220, 30, 30, 255] : frame ? [40, 30, 20, 255] : edge ? [120, 70, 30, 255] : [235, 232, 225, 255], (y * w + x) * 4);
+  }
+  assert.deepEqual(wallColour(px, w, w, [[30, 30], [70, 30], [70, 70], [30, 70]]), [235, 232, 225]);
+  assert.deepEqual(wallColour(px, w, w), [120, 70, 30], 'without the corners only the edge is known');
+});
+
+test('without a spill the area is the picture itself', () => {
+  assert.deepEqual(spillArea(null), [0, 0, 1, 1]);
+  assert.deepEqual(spillArea({ left: 0.2, top: 0, right: 0, bottom: 1 }), [-0.2, 0, 1, 2]);
 });

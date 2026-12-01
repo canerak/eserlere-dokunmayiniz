@@ -45,6 +45,30 @@ class ReadHotspot(unittest.TestCase):
         self.assertIn(f.name, str(stop.exception))
 
 
+class ReadSpill(unittest.TestCase):
+    def test_four_numbers_on_the_command_line(self):
+        self.assertEqual(make_pack.read_spill('0.5,0,0,1', None), {'left': 0.5, 'top': 0.0, 'right': 0.0, 'bottom': 1.0})
+
+    def test_from_the_settings_file(self):
+        self.assertEqual(make_pack.read_spill(None, {'bottom': 1, 'left': 0.25}), {'left': 0.25, 'top': 0.0, 'right': 0.0, 'bottom': 1.0})
+
+    def test_none_when_it_stays_inside(self):
+        self.assertIsNone(make_pack.read_spill(None, None))
+        self.assertIsNone(make_pack.read_spill('0,0,0,0', None))
+
+    def test_limited_to_three_picture_sizes_and_never_negative(self):
+        self.assertEqual(make_pack.read_spill('5,-1,0,0.5', None), {'left': 3.0, 'top': 0.0, 'right': 0.0, 'bottom': 0.5})
+
+    def test_wrong_count_stops_with_a_message(self):
+        with self.assertRaises(SystemExit) as stop:
+            make_pack.read_spill('0.5,1', None)
+        self.assertIn('four numbers', str(stop.exception))
+
+    def test_the_touch_point_moves_into_the_wider_frame(self):
+        x, y, r0, r1 = make_pack.onto_canvas([0.5, 0.5, 0.1, 0.2], {'left': 1, 'top': 0, 'right': 0, 'bottom': 1})
+        self.assertAlmostEqual(x, 0.75); self.assertAlmostEqual(y, 0.25); self.assertAlmostEqual(r0, 0.05); self.assertAlmostEqual(r1, 0.1)
+
+
 if __name__ == '__main__':
     unittest.main()
 
@@ -161,3 +185,75 @@ class WholeRun(unittest.TestCase):
         make_clip(self.folder, sound=False)
         with open(run_tool(self.folder) + '.json') as f:
             self.assertNotIn('scale', json.load(f))
+
+
+def make_wide_clip(folder):
+    """A picture with half its width of wall on the left and half its height below. 6 s: a circle swells in the picture until 2 s
+    while a ball drops out of the picture onto the wall below; then everything rests as it began."""
+    pic = picture()
+    h, w = pic.shape[:2]
+    start = np.full((h + h // 2, w + w // 2, 3), (180, 185, 190), np.uint8)
+    start[:h, w // 2:] = pic
+    frames = []
+    for i in range(6 * FPS):
+        t = i / FPS
+        f = start.copy()
+        if t < 2:
+            cv2.circle(f, (w // 2 + int(0.3 * w), int(0.46 * h)), int(10 + 60 * t), (220, 220, 235), -1)
+            cv2.circle(f, (w // 2 + int(0.7 * w), int(0.5 * h + t * 0.45 * h)), 30, (30, 60, 200), -1)
+        frames.append(f)
+    H, W = start.shape[:2]
+    path = os.path.join(folder, 'raw.mp4')
+    p = subprocess.Popen(['ffmpeg', '-y', '-loglevel', 'error', '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-s', f'{W}x{H}', '-r', str(FPS), '-i', '-',
+                          '-c:v', 'libx264', '-pix_fmt', 'yuv420p', path], stdin=subprocess.PIPE)
+    for f in frames:
+        p.stdin.write(f.tobytes())
+    p.stdin.close()
+    assert p.wait() == 0
+    cv2.imwrite(os.path.join(folder, 'photo.jpg'), pic)
+    cv2.imwrite(os.path.join(folder, 'photo.start.jpg'), start)
+    with open(os.path.join(folder, 'photo.json'), 'w') as f:
+        json.dump({'hotspot': {'x': 0.3, 'y': 0.46, 'r0': 0.1, 'r1': 0.2, 'reach': 0.6}, 'spill': {'left': 0.5, 'top': 0, 'right': 0, 'bottom': 0.5},
+                   'voice': 'bell', 'hits': 4}, f)
+    return path
+
+
+def size_of(path):
+    out = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', path],
+                         capture_output=True, text=True, check=True)
+    return tuple(int(v) for v in out.stdout.strip().split(','))
+
+
+@unittest.skipUnless(shutil.which('ffmpeg') and shutil.which('ffprobe'), 'needs ffmpeg')
+class WideClip(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.folder, ignore_errors=True)
+
+    def run_wide(self, *extra):
+        make_wide_clip(self.folder)
+        j = lambda n: os.path.join(self.folder, n)
+        return subprocess.run([sys.executable, TOOL, '--photo', j('photo.jpg'), '--clip', j('raw.mp4'), '--name', 'test', '--out', j('pack'),
+                               '--settings', j('photo.json'), *extra], capture_output=True, text=True)
+
+    def test_a_clip_that_reaches_onto_the_wall_keeps_its_reach_and_needs_no_mask(self):
+        out = self.run_wide('--start', os.path.join(self.folder, 'photo.start.jpg'))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        base = os.path.join(self.folder, 'pack', 'test')
+        with open(base + '.json') as f:
+            settings = json.load(f)
+        self.assertEqual(settings['spill'], {'left': 0.5, 'top': 0, 'right': 0, 'bottom': 0.5})
+        self.assertNotIn('mask', settings)
+        self.assertEqual((settings['voice'], settings['hits']), ('bell', 4), 'what the settings file set is kept')
+        self.assertAlmostEqual(settings['popAt'], 2.0, delta=0.15)
+        w, h = size_of(base + '.mp4')
+        self.assertEqual(w, 864, 'the picture keeps its usual share of the clip, so the whole is wider')
+        self.assertAlmostEqual(w / h, 576 / 768, delta=0.01)
+        self.assertEqual(cv2.imread(base + '.jpg').shape[:2], (1024, 768), 'the pack picture is the picture alone')
+
+    def test_a_reach_without_its_start_frame_stops_with_a_message(self):
+        out = self.run_wide()
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn('--start', out.stderr)

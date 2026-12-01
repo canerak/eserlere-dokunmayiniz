@@ -117,3 +117,27 @@ test('an old settings file with its own scale still loads', () => {
   assert.equal(s.popAt, 2);
   assert.equal(s.scale, undefined);
 });
+
+test('a start frame picked along with the pack is not taken for a frame of its own', () => {
+  const g = groupFiles([f('cici.jpg', 'image/jpeg'), f('cici.start.jpg', 'image/jpeg'), f('cici.json', 'application/json')]);
+  assert.deepEqual(g.map((x) => x.name), ['cici']);
+  assert.equal(g[0].img.name, 'cici.jpg');
+});
+
+test('a clip that reaches past its picture keeps how far, per side', () => {
+  assert.deepEqual(normalizeSettings({ spill: { top: 0.4, bottom: 1 } }, 4).spill, { left: 0, top: 0.4, right: 0, bottom: 1 });
+  assert.deepEqual(normalizeSettings({ spill: { left: 9, right: -1, top: 'a' } }, 4).spill, { left: 3, top: 0, right: 0, bottom: 0 }, 'limited to 3 picture sizes, never negative');
+});
+
+test('a clip that stays inside its picture has no spill', () => {
+  assert.equal(normalizeSettings({}, 4).spill, null);
+  assert.equal(normalizeSettings({ spill: { left: 0, top: 0 } }, 4).spill, null);
+  assert.equal(normalizeSettings({ spill: 'wide' }, 4).spill, null);
+});
+
+test('a frame may fire a few pixel shots at the others; none unless it says so', () => {
+  assert.equal(normalizeSettings({}, 4).hits, 0);
+  assert.equal(normalizeSettings({ hits: 5 }, 4).hits, 5);
+  assert.equal(normalizeSettings({ hits: 99 }, 4).hits, 12);
+  assert.equal(normalizeSettings({ hits: 2.6 }, 4).hits, 3);
+});

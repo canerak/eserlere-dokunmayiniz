@@ -12,6 +12,8 @@ Early test. It runs entirely in the browser. The camera image never leaves the d
 - A frame its picture cannot be found by, such as one on a side wall seen steeply or one behind reflecting glass, is placed on an outline traced on the wall instead: the outline that looks most like its picture, judged by tones and edges rather than colour, and only when no other outline or picture comes close.
 - The search looks often at first, then less often, and stops after a minute; "Yeniden bul" starts it again.
 - The clip is warped onto the frame in perspective, matched to the room's light, and your hand and body stay in front of it.
+- A clip may reach past its frame onto the wall: hair swinging out, water running down, a figure stepping beside its frame. Only what moves is drawn there; the real wall shows everywhere else.
+- A frame can fire pixel shots at the others when it is touched: where a shot lands, that spot of the other picture breaks into blocks for a moment and comes back together, with a note in that frame's voice.
 - Sound: while your finger pulls a clip, the clip's own sound is dragged along with it, forwards or backwards; touching plays it out. A clip without sound gets a stretched tone and a pop instead. Moving across a picture plays notes, and every frame plays from the same scale, so the whole wall is one instrument.
 - No pack at hand? "Paketsiz dene" scans the wall for frames and uses the camera's own view of each as its picture, so any wall works with no preparation. The scan is not always right; a tap on an outline steps to the next one around it, or lets it go.
 - The screen shows a mirror; the recording is saved the right way round, with the sound.
@@ -23,11 +25,15 @@ Early test. It runs entirely in the browser. The camera image never leaves the d
   "hotspot": { "x": 0.30, "y": 0.46, "r0": 0.11, "r1": 0.19, "reach": 0.55 },
   "inflateEnd": 1.9,
   "popAt": 1.96,
-  "voice": "string"
+  "voice": "string",
+  "spill": { "left": 0, "top": 0, "right": 0, "bottom": 1 },
+  "hits": 4
 }
 ```
 
 `x`, `y` are the hotspot's place on the picture (0 to 1). Within `reach`, the clip follows your finger up to `inflateEnd` seconds; touching the hotspot (radius growing from `r0` to `r1`) plays the clip from `popAt` to the end. `voice` is the instrument the picture's notes are played on: `string`, `bell` or `wood`.
+
+`spill` (optional) says how far the clip reaches past the picture on each side, in picture widths (`left`, `right`) and heights (`top`, `bottom`); here one picture height below it. `hits` (optional) is how many pixel shots the frame fires at the other frames when it is touched.
 
 Artworks and clips are not part of this repository; each person brings their own.
 
@@ -44,6 +50,14 @@ Artworks and clips are not part of this repository; each person brings their own
 ```
 python3 tools/make_pack.py --photo cici.jpg --clip raw.mp4 --name cici --out pack/ --settings cici.json
 ```
+
+For a clip that reaches past the frame, write on the preparation page how far it reaches on each side. It then also saves a start frame, `cici.start.jpg`: the picture with that much wall around it, filled with the wall's colour where the photo runs out. Make the clip so it starts and ends on that frame, and give it to the tool:
+
+```
+python3 tools/make_pack.py --photo cici.jpg --start cici.start.jpg --clip raw.mp4 --name cici --out pack/ --settings cici.json
+```
+
+The start frame can be picked along with the pack; the app leaves it out.
 
 The tool lines the clip up with the photo, matches its colours, cuts it where it comes back to the picture, marks the part that actually moves (only that part is drawn over the wall) and encodes it so a finger can drag it back and forth. If the clip has sound, it is cut and faded the same way and saved beside it as `cici.m4a`. The touch point can also be given as `--hotspot x,y,r0,r1`. It needs Python with `opencv-python` and `numpy`, and `ffmpeg`.
 

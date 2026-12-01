@@ -1,10 +1,14 @@
 // The frame preparation page: photo in, flat picture and settings out. Everything stays in the browser.
 
-import { quadAspect, parseAspect, outputSize, flatten, hotspotSettings, safeName } from './flatten.js';
+import { quadAspect, parseAspect, outputSize, flatten, hotspotSettings, safeName, wallColour, spillArea } from './flatten.js';
 
 const $ = (id) => document.getElementById(id);
 const MAX_SIDE = 2400, GRAB = 36, LOUPE = 132, ZOOM = 2.5;
-const E = { photo: null, corners: null, drag: -1, flat: null, flatCanvas: null, spot: { x: 0.5, y: 0.5, r0: 0.1, r1: 0.2, reach: 0.6 } };
+const E = {
+  photo: null, corners: null, drag: -1, flat: null, flatCanvas: null, spot: { x: 0.5, y: 0.5, r0: 0.1, r1: 0.2, reach: 0.6 },
+  spill: { left: 0, top: 0, right: 0, bottom: 0 }, start: null, startCanvas: null,
+};
+const START_LONG = 1280;   // long side of the start frame a clip is generated from
 window.__editor = E;
 
 async function decode(file) {
@@ -25,11 +29,12 @@ E.load = async (file) => {
   const ctx = c.getContext('2d', { willReadFrequently: true });
   ctx.drawImage(bmp, 0, 0, c.width, c.height);
   E.photo = { w: c.width, h: c.height, canvas: c, data: ctx.getImageData(0, 0, c.width, c.height).data };
+
   const mx = c.width * 0.15, my = c.height * 0.15;
   E.corners = [[mx, my], [c.width - mx, my], [c.width - mx, c.height - my], [mx, c.height - my]];
   $('name').value = safeName(file.name);
   $('status').textContent = '';
-  for (const id of ['cornersStep', 'spotStep', 'saveStep']) $(id).hidden = false;
+  for (const id of ['cornersStep', 'spotStep', 'spillStep', 'saveStep']) $(id).hidden = false;
   E.refresh();
 };
 
@@ -119,7 +124,44 @@ E.refresh = () => {
   off.getContext('2d').putImageData(new ImageData(E.flat.data, ow, oh), 0, 0);
   $('shape').textContent = `${ow} × ${oh} px` + (typed ? '' : ' · oran fotoğraftan tahmin edildi; ölçüyü yazarsan kesinleşir');
   drawSpot();
+  drawStart();
 };
+
+// ---- step 4: the start frame, for a clip that reaches past the picture ----
+const spills = () => Object.values(E.spill).some((v) => v > 0);
+E.startSize = () => {
+  const s = E.spill, w = E.flat.w * (1 + s.left + s.right), h = E.flat.h * (1 + s.top + s.bottom), k = START_LONG / Math.max(w, h);
+  return [Math.round(w * k), Math.round(h * k)];
+};
+function drawStart() {
+  const c = $('start');
+  c.hidden = !spills(); $('saveStart').hidden = !spills();
+  if (!spills()) { E.start = null; $('startShape').textContent = ''; return; }
+  const [w, h] = E.startSize();
+  const wall = wallColour(E.photo.data, E.photo.w, E.photo.h, E.corners);
+  E.start = { w, h, data: flatten(E.photo.data, E.photo.w, E.photo.h, E.corners, w, h, { area: spillArea(E.spill), fill: wall }) };
+  const off = E.startCanvas || (E.startCanvas = document.createElement('canvas'));
+  off.width = w; off.height = h;
+  const g = off.getContext('2d');
+  g.putImageData(new ImageData(E.start.data, w, h), 0, 0);
+  c.width = w; c.height = h;
+  c.style.width = Math.min(c.parentElement.clientWidth, (window.innerHeight * 0.6) * (w / h)) + 'px';
+  const v = c.getContext('2d');
+  v.drawImage(off, 0, 0);
+  // where the picture sits in it
+  const s = E.spill, x0 = (s.left / (1 + s.left + s.right)) * w, y0 = (s.top / (1 + s.top + s.bottom)) * h;
+  v.setLineDash([8, 6]); v.lineWidth = Math.max(2, w / 400); v.strokeStyle = 'rgba(232,226,212,.9)';
+  v.strokeRect(x0, y0, w / (1 + s.left + s.right), h / (1 + s.top + s.bottom));
+  $('startShape').textContent = `${w} × ${h} px · klibi bu kareyle başlat ve bitir; kesikli çizgi resmin kendisi`;
+}
+for (const [id, side] of [['spillTop', 'top'], ['spillRight', 'right'], ['spillBottom', 'bottom'], ['spillLeft', 'left']]) {
+  $(id).addEventListener('change', () => {
+    const v = Number($(id).value);
+    E.spill[side] = Number.isFinite(v) ? Math.min(3, Math.max(0, v / 100)) : 0;
+    $(id).value = Math.round(E.spill[side] * 100);
+    if (E.flat) { drawStart(); drawSpot(); }
+  });
+}
 
 function drawSpot() {
   const c = $('flat'), g = c.getContext('2d'), { w, h } = E.flat, s = E.spot;
@@ -138,10 +180,14 @@ function drawSpot() {
   g.setLineDash([]);
   g.fillStyle = '#e8e2d4'; g.beginPath(); g.arc(x, y, line * 2, 0, Math.PI * 2); g.fill();
   for (const id of ['r0', 'r1', 'reach']) { $(id).value = s[id]; $(id + 'v').textContent = s[id].toFixed(2); }
-  $('names').textContent = `${fileName()}.jpg, ${fileName()}.json, ${fileName()}.mp4, ${fileName()}.m4a`;
+  $('names').textContent = `${fileName()}.jpg, ${fileName()}.json, ${fileName()}.mp4, ${fileName()}.m4a` + (spills() ? ` · klibi üretmek için: ${fileName()}.start.jpg` : '');
 }
 
-E.settings = () => hotspotSettings(E.spot);
+E.settings = () => {
+  const out = hotspotSettings(E.spot);
+  if (spills()) out.spill = Object.fromEntries(Object.entries(E.spill).map(([k, v]) => [k, Math.round(v * 100) / 100]));
+  return out;
+};
 const adopt = () => { Object.assign(E.spot, E.settings().hotspot); drawSpot(); };
 
 let placing = false;
@@ -159,6 +205,7 @@ for (const id of ['r0', 'r1', 'reach']) $(id).addEventListener('input', () => { 
 // ---- step 4: files ----
 const fileName = () => safeName($('name').value);
 E.exportJpeg = () => new Promise((resolve) => E.flatCanvas.toBlob(resolve, 'image/jpeg', 0.92));
+E.exportStart = () => new Promise((resolve) => E.startCanvas.toBlob(resolve, 'image/jpeg', 0.92));
 E.exportJson = () => new Blob([JSON.stringify(E.settings(), null, 2) + '\n'], { type: 'application/json' });
 
 function download(blob, name) {
@@ -169,6 +216,7 @@ function download(blob, name) {
 }
 $('saveJpg').addEventListener('click', async () => download(await E.exportJpeg(), fileName() + '.jpg'));
 $('saveJson').addEventListener('click', () => download(E.exportJson(), fileName() + '.json'));
+$('saveStart').addEventListener('click', async () => { if (E.start) download(await E.exportStart(), fileName() + '.start.jpg'); });
 $('name').addEventListener('input', () => E.flat && drawSpot());
 $('photo').addEventListener('change', (ev) => { const f = ev.target.files[0]; if (f) E.load(f); });
-window.addEventListener('resize', () => { if (E.photo) { drawPick(); drawSpot(); } });
+window.addEventListener('resize', () => { if (E.photo) { drawPick(); drawSpot(); drawStart(); } });
