@@ -157,14 +157,6 @@ const heard = await page.evaluate(async () => {
   } catch (e) { return { error: String(e) }; }
 });
 check('the recording carries the sound', heard.peak > 0.05, JSON.stringify(heard));
-const card = await until(page, () => page.evaluate(async () => {
-  const S = window.__edn; if (!S.lastReport) return null;
-  const bmp = await createImageBitmap(S.lastReport);
-  return { type: S.lastReport.type, size: S.lastReport.size, w: bmp.width, h: bmp.height, text: S.lastReportText.lines.join(' | '), shown: getComputedStyle(document.getElementById('report')).display !== 'none' };
-}));
-check('a report of the recording is made as a 4:5 picture', card && card.type === 'image/png' && card.w === 1080 && card.h === 1350 && card.size > 30000 && card.shown, card ? `${card.size} bytes` : '');
-check('the report counts the touch and the pop', card && /cici: 1 dokunuş, 1 patlama/.test(card.text), card ? card.text : '');
-if (card) fs.writeFileSync(path.join(process.env.EDN_OUT || '/tmp', 'tutanak.png'), Buffer.from(await page.evaluate(async () => { const b = new Uint8Array(await window.__edn.lastReport.arrayBuffer()); let s = ''; for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000)); return btoa(s); }), 'base64'));
 check('the recorded sound never reaches full scale', heard.peak < 0.98, `peak ${heard.peak && heard.peak.toFixed(3)}`);
 
 // "Ölç"

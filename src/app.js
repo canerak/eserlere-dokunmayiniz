@@ -9,8 +9,6 @@ import { createAudio } from './audio.js';
 import { pickFrames, cycleAt } from './scan.js';
 import { traceOutlines } from './scanner.js';
 import { flatten, outputSize, quadAspect } from './flatten.js';
-import { createTally, observe, reportLines } from './report.js';
-import { drawReport } from './report-card.js';
 import { rasterizeQuads, filterArtworkBlobs } from './personmask.js';
 import { runBench, formatBench } from './bench.js';
 
@@ -390,7 +388,6 @@ function updateFrames(now, dt) {
     if (!fr.video) {
       const still = stepStill(fr.st, fr.cfg, finger, now, dt);
       if (still.pluck) A.pluck(S.frames.indexOf(fr), still.pluck, fr.cfg.voice);
-      if (recorder) observe(S.tally, fr.name, { finger: !!finger, note: !!still.pluck });
       fr.ripple = still.ripple;
       continue;
     }
@@ -401,7 +398,6 @@ function updateFrames(now, dt) {
     if (act.pause) vid.pause();
     if (act.pop) { if (fr.sound) A.playClip(fr, act.seek ?? fr.cfg.popAt); else A.pop(); log('pop', fr.name); }
     if (act.pluck) A.pluck(S.frames.indexOf(fr), act.pluck, fr.cfg.voice);
-    if (recorder) observe(S.tally, fr.name, { finger: !!finger, pop: act.pop, note: !!act.pluck });
     // while the finger pulls, the clip's own sound follows it; a clip without sound gets a stretched tone instead
     if (fr.st.mode === 'inflate') {
       if (fr.sound) { const g = scrubStep(fr.scrub, fr.st.t, now / 1000, fr.sound.duration); if (g) A.grain(fr, g); }
@@ -509,11 +505,9 @@ function toggleRecording() {
     recorder = null;
     $('rec').classList.remove('live'); $('rec').textContent = '● Kayıt'; $('saved').style.display = 'block';
     log('recorded', S.lastBlob.size, S.lastBlob.type);
-    makeReport();
   };
-  S.tally = createTally(); S.recStarted = new Date(); S.lastReport = null;
   recorder.start(1000);
-  $('rec').classList.add('live'); $('rec').textContent = '■ Durdur'; $('saved').style.display = 'none'; $('report').style.display = 'none';
+  $('rec').classList.add('live'); $('rec').textContent = '■ Durdur'; $('saved').style.display = 'none';
 }
 async function share(blob, name) {
   const file = new File([blob], name, { type: blob.type });
@@ -521,16 +515,7 @@ async function share(blob, name) {
   const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; a.click();
 }
 $('saved').onclick = () => S.lastBlob && share(S.lastBlob, `eserlere-dokunmayiniz-${Date.now()}.${S.lastBlob.type.includes('mp4') ? 'mp4' : 'webm'}`);
-$('report').onclick = () => S.lastReport && share(S.lastReport, `tutanak-${Date.now()}.png`);
-// the report of the recording just made: the last moment as the recording saw it (not mirrored), and the counts
-function makeReport() {
-  render();
-  const still = document.createElement('canvas');
-  still.width = S.W; still.height = S.H;
-  still.getContext('2d').drawImage(glc, 0, 0);
-  S.lastReportText = reportLines(S.tally, { started: S.recStarted, ended: new Date() });
-  drawReport(S.lastReportText, still).toBlob((b) => { S.lastReport = b; $('report').style.display = 'block'; }, 'image/png');
-}
+
 
 // ---------- measure ("Ölç") ----------
 const fresh = () => ({ frames: 0, loops: 0, loop: 0, hand: 0, hands: 0, seg: 0, segs: 0, since: performance.now() });
