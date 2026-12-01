@@ -22,6 +22,13 @@ test('quadArea of a 30 by 40 rectangle is 1200, whichever way round', () => {
   assert.equal(quadArea(rect(5, 5, 30, 40).reverse()), 1200);
 });
 
+test('a frame on a side wall, seen steeply, is a candidate only with the wider corner limit', () => {
+  const deer = [[25, 156], [112, 208], [105, 350], [18, 322]];   // traced from a test video, 540 by 960
+  assert.ok(!isCandidate(deer, 540, 960), 'its top left corner is about 64 degrees');
+  assert.ok(isCandidate(deer, 540, 960, 0.6));
+  assert.ok(!isCandidate([[0, 0], [300, 0], [500, 150], [200, 150]], 960, 720, 0.6), 'still not a diamond (37 degree corners)');
+});
+
 test('only frame-like shapes of a sensible size are candidates', () => {
   assert.ok(isCandidate(rect(100, 100, 120, 160), 960, 720));
   assert.ok(!isCandidate(rect(100, 100, 20, 20), 960, 720), 'too small');

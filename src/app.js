@@ -7,6 +7,9 @@ import { createState, step, stepStill } from './interaction.js';
 import { createScrub, scrubStep, createTension, tensionStep } from './sound.js';
 import { createAudio } from './audio.js';
 import { pickFrames, cycleAt } from './scan.js';
+import { look, picturePattern } from './search.js';
+import { describePicture, release, MATCH } from './finder.js';
+import { nextLook, thumbSize } from './locate.js';
 import { traceOutlines } from './scanner.js';
 import { flatten, outputSize, quadAspect } from './flatten.js';
 import { rasterizeQuads, filterArtworkBlobs } from './personmask.js';
@@ -26,7 +29,7 @@ addEventListener('error', (e) => status('Hata: ' + (e.message || e)));
 addEventListener('unhandledrejection', (e) => status('Hata: ' + ((e.reason && e.reason.message) || e.reason)));
 
 const S = {
-  facing: 'user', res: 720, frames: [], hands: [], W: 0, H: 0,
+  facing: 'user', res: 720, frames: [], hands: [], W: 0, H: 0, looks: 0, lookSince: 0,
   showSkel: true, useSeg: true, useMotionMask: true,
   force: { hand: true, seg: null },                 // "Ölç" overrides; seg null = decide by what is on screen
   t: { hand: 0, seg: 0, find: 0, light: 0, fps: 0, loop: 0 },
@@ -90,6 +93,7 @@ async function loadFromHash() {
   } catch (e) { status('Paket indirilemedi: ' + e.message); }
 }
 async function loadGroups(groups) {
+  S.frames.forEach((f) => release(f.pic));
   S.frames = [];
   for (const g of groups) {
     const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = URL.createObjectURL(g.img); });
@@ -113,7 +117,7 @@ async function loadGroups(groups) {
     S.frames.push({
       name: g.name, img, video, fill, aspect, cfg: { ...normalizeSettings(g.cfg, video ? video.duration : undefined), aspect }, st: createState(), ripple: null,
       aud: g.aud || null, sound: null, soundBack: null, playing: null, tone: null, scrub: createScrub(), tension: createTension(),
-      H: null, Hinv: null, quad: null, found: false, inliers: 0, finger: null,
+      H: null, Hinv: null, quad: null, found: false, inliers: 0, finger: null, pic: null, pat: null, pending: null, looks: 0, via: null,
       gain: [1, 1, 1], off: [0, 0, 0], tex: null, maskTex: null,
     });
   }
@@ -154,7 +158,12 @@ async function startCamera() {
   await cam.play();
   $('view').classList.toggle('mirror', S.facing === 'user');   // the screen is a mirror; the recording is not
   S.W = 0;
-  S.frames.forEach((f) => { f.found = false; });
+  restartSearch();
+}
+// every frame is looked for afresh: quickly at first, then less often, and after a minute no more (see locate.js)
+function restartSearch() {
+  S.looks = 0; S.lookSince = performance.now();
+  S.frames.forEach((f) => { f.found = false; f.pending = null; f.looks = 0; f.via = null; });
 }
 
 // ---------- WebGL ----------
@@ -245,68 +254,37 @@ function resize() {
 }
 addEventListener('resize', () => { if (S.W) fitView(); });
 
-// ---------- find the frames (ORB features + RANSAC) ----------
+// ---------- find the frames: by their pictures, or on outlines traced on the wall (see search.js) ----------
 const grab = document.createElement('canvas'), gctx = grab.getContext('2d', { willReadFrequently: true });
-function referenceFeatures(fr) {
-  if (fr.kp) return;
+const small = document.createElement('canvas'), sctx = small.getContext('2d', { willReadFrequently: true });
+function drawPicture(fr, w, h) {
   const c = document.createElement('canvas');
-  c.width = 384; c.height = Math.round(384 * fr.aspect);
+  c.width = w; c.height = h;
   const cx = c.getContext('2d', { willReadFrequently: true });
-  cx.drawImage(fr.img, 0, 0, c.width, c.height);
-  fr.refPx = cx.getImageData(0, 0, c.width, c.height); fr.rw = c.width; fr.rh = c.height;
-  const m = cv.imread(c), g = new cv.Mat();
-  cv.cvtColor(m, g, cv.COLOR_RGBA2GRAY); m.delete();
-  const orb = new cv.ORB(3000), none = new cv.Mat();
-  fr.kp = new cv.KeyPointVector(); fr.desc = new cv.Mat();
-  orb.detectAndCompute(g, none, fr.kp, fr.desc);
-  orb.delete(); none.delete(); g.delete();
+  cx.imageSmoothingQuality = 'high';
+  cx.drawImage(fr.img, 0, 0, w, h);
+  return cx.getImageData(0, 0, w, h);
+}
+function referenceFeatures(fr) {
+  if (fr.pic) return;
+  const px = drawPicture(fr, MATCH.pictureWidth, Math.round(MATCH.pictureWidth * fr.aspect));
+  fr.refPx = px; fr.rw = px.width; fr.rh = px.height;   // the room's light is matched against these pixels
+  fr.pic = describePicture(cv, px);
+  const [tw, th] = thumbSize(fr.aspect);
+  fr.pat = picturePattern(drawPicture(fr, tw * 4, th * 4).data, fr.aspect);
 }
 function findFrames() {
   if (!cv || !S.W) return;
   const t0 = performance.now();
-  const s = Math.min(1, 1280 / Math.max(S.W, S.H));
-  grab.width = Math.round(S.W * s); grab.height = Math.round(S.H * s);
-  gctx.drawImage(cam, 0, 0, grab.width, grab.height);
-  const camPx = gctx.getImageData(0, 0, grab.width, grab.height);
-  const m = cv.matFromImageData(camPx), g = new cv.Mat();
-  cv.cvtColor(m, g, cv.COLOR_RGBA2GRAY); m.delete();
-  const orb = new cv.ORB(4000), none = new cv.Mat(), kt = new cv.KeyPointVector(), dt = new cv.Mat();
-  orb.detectAndCompute(g, none, kt, dt);
-  orb.delete(); none.delete(); g.delete();
-  for (const fr of S.frames) {
-    referenceFeatures(fr);
-    const bf = new cv.BFMatcher(cv.NORM_HAMMING, false), mm = new cv.DMatchVectorVector();
-    bf.knnMatch(fr.desc, dt, mm, 2);
-    const src = [], dst = [];
-    for (let i = 0; i < mm.size(); i++) {
-      const pair = mm.get(i);
-      if (pair.size() < 2) continue;
-      const a = pair.get(0), b = pair.get(1);
-      if (a.distance < 0.75 * b.distance) { const q = fr.kp.get(a.queryIdx).pt, t = kt.get(a.trainIdx).pt; src.push(q.x, q.y); dst.push(t.x, t.y); }
-    }
-    mm.delete(); bf.delete();
-    let ok = false;
-    if (src.length / 2 >= 15) {
-      const sM = cv.matFromArray(src.length / 2, 1, cv.CV_32FC2, src), dM = cv.matFromArray(dst.length / 2, 1, cv.CV_32FC2, dst), mask = new cv.Mat();
-      const Hmat = cv.findHomography(sM, dM, cv.RANSAC, 4, mask);
-      let inliers = 0;
-      for (let i = 0; i < mask.rows; i++) inliers += mask.data[i];
-      if (!Hmat.empty() && inliers >= 15) {
-        // picture (0..1) → reference pixels → camera pixels at working scale → camera pixels
-        const H = Hm.mul([1 / s, 0, 0, 0, 1 / s, 0, 0, 0, 1], Hm.mul(Array.from(Hmat.data64F), [fr.rw - 1, 0, 0, 0, fr.rh - 1, 0, 0, 0, 1]));
-        const quad = [[0, 0], [1, 0], [1, 1], [0, 1]].map(([x, y]) => Hm.apply(H, x, y));
-        if (Hm.isValidQuad(quad, S.W, S.H)) {
-          fr.H = H; fr.Hinv = Hm.inv(H); fr.quad = quad; fr.found = true; fr.inliers = inliers; ok = true;
-          frameMap = null;
-          matchLight(fr, camPx, s, 1);
-        }
-      }
-      sM.delete(); dM.delete(); mask.delete(); Hmat.delete();
-    }
-    if (!ok && !fr.found) fr.inliers = 0;
-    log('find', fr.name, ok ? 'found' : 'not found', 'matches', src.length / 2, 'inliers', fr.inliers);
-  }
-  kt.delete(); dt.delete();
+  S.frames.forEach(referenceFeatures);
+  grab.width = S.W; grab.height = S.H;
+  gctx.drawImage(cam, 0, 0);
+  const camPx = gctx.getImageData(0, 0, S.W, S.H), k = Math.min(1, 960 / Math.max(S.W, S.H));
+  small.width = Math.round(S.W * k); small.height = Math.round(S.H * k);
+  sctx.drawImage(cam, 0, 0, small.width, small.height);
+  const locked = look(cv, S.frames, camPx, sctx.getImageData(0, 0, small.width, small.height));
+  for (const fr of locked) { matchLight(fr, camPx, 1, 1); log('found', fr.name, 'by', fr.via, fr.inliers); }
+  if (locked.length) frameMap = null;
   S.t.find = performance.now() - t0;
 }
 
@@ -554,7 +532,7 @@ let lastCamTime = -1, frameNo = 0, lastNow = performance.now(), lastHud = 0, las
 function loop(now) {
   requestAnimationFrame(loop);
   if (cam.readyState < 2 || !cam.videoWidth) return;
-  if (cam.videoWidth !== S.W || cam.videoHeight !== S.H) { resize(); S.frames.forEach((f) => { f.found = false; }); }
+  if (cam.videoWidth !== S.W || cam.videoHeight !== S.H) { resize(); restartSearch(); }
   const dt = Math.min(0.1, (now - lastNow) / 1000), t0 = performance.now();
   lastNow = now;
   if (cam.currentTime !== lastCamTime) {
@@ -573,7 +551,8 @@ function loop(now) {
     if (showing) drawHandMask();
     hudStats.frames++; benchStats.frames++;
   }
-  if (now - lastFind > 1500 && S.frames.some((f) => !f.found)) { lastFind = now; findFrames(); }
+  const wait = S.frames.some((f) => !f.found) ? nextLook(S.looks, now - S.lookSince) : null;
+  if (wait !== null && now - lastFind > wait) { lastFind = now; S.looks++; findFrames(); }
   else if (now - lastLight > 1000) { lastLight = now; refreshLight(); }
   if (!S.scan) updateFrames(now, dt);
   render(); overlay();
@@ -585,7 +564,7 @@ function loop(now) {
     $('hud').textContent = `${S.W}x${S.H}  işlenen ${S.t.fps.toFixed(0)} kare/sn  döngü ${S.t.loop.toFixed(0)} ms\n`
       + `el ${S.t.hand.toFixed(0)} ms (${S.handDelegate})  maske ${S.useSeg ? S.t.seg.toFixed(0) + ' ms' : 'kapalı'}  ışık ${S.t.light.toFixed(0)} ms\n`
       + `bulma ${S.t.find.toFixed(0)} ms  eller ${S.hands.length}${recorder ? '  ● kayıt' : ''}\n`
-      + S.frames.map((f) => `${f.name}: ${f.found ? 'bulundu (' + f.inliers + ')' : 'aranıyor'}  ${f.st.mode} ${f.st.t.toFixed(2)}`).join('\n');
+      + S.frames.map((f) => `${f.name}: ${f.found ? 'bulundu (' + (f.via === 'resim' ? f.inliers : f.via) + ')' : wait === null ? 'bulunamadı, Yeniden bul' : 'aranıyor'}  ${f.st.mode} ${f.st.t.toFixed(2)}`).join('\n');
   }
 }
 // for tests: draw and read back within one task (the drawing surface is not kept between frames)
@@ -646,7 +625,7 @@ $('scanDone').onclick = async () => {
   }));
   await loadGroups(groups);
   // the camera has not moved since the scan, so each frame is already where it was traced
-  S.frames.forEach((fr, i) => { referenceFeatures(fr); fr.H = Hm.squareToQuad(quads[i]); fr.Hinv = Hm.inv(fr.H); fr.quad = quads[i]; fr.found = true; fr.inliers = 0; });
+  S.frames.forEach((fr, i) => { referenceFeatures(fr); fr.H = Hm.squareToQuad(quads[i]); fr.Hinv = Hm.inv(fr.H); fr.quad = quads[i]; fr.found = true; fr.inliers = 0; fr.via = 'tarama'; });
   frameMap = null;
   await Promise.all(S.frames.map((fr) => A.load(fr)));
   S.scan = null;
@@ -682,5 +661,5 @@ $('start').onclick = async () => {
 const toggle = (id, key) => { $(id).onclick = () => { S[key] = !S[key]; $(id).classList.toggle('on', S[key]); }; };
 toggle('skel', 'showSkel'); toggle('mask', 'useSeg'); toggle('fark', 'useMotionMask');
 $('rec').onclick = toggleRecording;
-$('refind').onclick = () => { S.frames.forEach((f) => { f.found = false; f.st = createState(); }); findFrames(); };
+$('refind').onclick = () => { S.frames.forEach((f) => { f.st = createState(); }); restartSearch(); };
 $('flip').onclick = async () => { S.facing = S.facing === 'user' ? 'environment' : 'user'; await startCamera(); };

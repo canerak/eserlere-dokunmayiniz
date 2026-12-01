@@ -8,7 +8,9 @@ Early test. It runs entirely in the browser. The camera image never leaves the d
 
 - Every frame on the wall has a small pack: a straight-on photo of the picture (`name.jpg`) and, optionally, a short clip that starts on the same picture (`name.mp4`), the clip's sound (`name.m4a`) and timing and hotspot settings (`name.json`).
 - A picture without a clip still plays: a finger stirs ripples in it and it sounds notes. The ripples are made from the camera's own image of the picture, so nothing changes on screen until you reach for it.
-- When the camera starts, the page finds each frame in the image by its own picture, so the camera can stand anywhere and the light can change.
+- When the camera starts, the page finds each frame in the image by its own picture, so the camera can stand anywhere and the light can change. A frame is locked in place once two looks agree on where it is.
+- A frame its picture cannot be found by, such as one on a side wall seen steeply or one behind reflecting glass, is placed on an outline traced on the wall instead: the outline that looks most like its picture, judged by tones and edges rather than colour, and only when no other outline or picture comes close.
+- The search looks often at first, then less often, and stops after a minute; "Yeniden bul" starts it again.
 - The clip is warped onto the frame in perspective, matched to the room's light, and your hand and body stay in front of it.
 - Sound: while your finger pulls a clip, the clip's own sound is dragged along with it, forwards or backwards; touching plays it out. A clip without sound gets a stretched tone and a pop instead. Moving across a picture plays notes, and every frame plays from the same scale, so the whole wall is one instrument.
 - No pack at hand? "Paketsiz dene" scans the wall for frames and uses the camera's own view of each as its picture, so any wall works with no preparation. The scan is not always right; a tap on an outline steps to the next one around it, or lets it go.

@@ -27,10 +27,13 @@ export function quadArea(q) {
   return Math.abs(s) / 2;
 }
 
-/** A shape worth considering: frame-like corners, not a strip, between 0.4% and half of the view. */
-export function isCandidate(q, w, h) {
+/**
+ * A shape worth considering: frame-like corners, not a strip, between 0.4% and half of the view.
+ * `maxCos` 0.6 lets corners down to about 53 degrees through, for a frame on a side wall seen steeply.
+ */
+export function isCandidate(q, w, h, maxCos = 0.4) {
   const a = quadArea(q);
-  if (a < 0.004 * w * h || a > 0.5 * w * h || !cornerAnglesOk(q)) return false;
+  if (a < 0.004 * w * h || a > 0.5 * w * h || !cornerAnglesOk(q, maxCos)) return false;
   const xs = q.map((p) => p[0]), ys = q.map((p) => p[1]);
   const bw = Math.max(...xs) - Math.min(...xs), bh = Math.max(...ys) - Math.min(...ys);
   return bw / bh <= 4 && bh / bw <= 4;

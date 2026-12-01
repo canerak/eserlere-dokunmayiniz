@@ -18,8 +18,11 @@ function perimeter(q) {
   return p;
 }
 
-/** Outlines `{quad, area, support}` in an ImageData, in its pixels; keep the image under about 1000 px across. */
-export function traceOutlines(cv, img) {
+/**
+ * Outlines `{quad, area, support}` in an ImageData, in its pixels; keep the image under about 1000 px across.
+ * `maxCos` is passed on to isCandidate: higher lets more steeply seen frames through.
+ */
+export function traceOutlines(cv, img, { maxCos = 0.4 } = {}) {
   const w = img.width, h = img.height, found = [];
   const rgba = cv.matFromImageData(img), gray = new cv.Mat(), blur = new cv.Mat();
   cv.cvtColor(rgba, gray, cv.COLOR_RGBA2GRAY);
@@ -44,7 +47,7 @@ export function traceOutlines(cv, img) {
         const quad = orderCorners(points(ap));
         // a hull spans the shape it came from; the shape itself must follow the sides, not just reach the corners
         const follows = !close || cv.contourArea(c) >= 0.6 * quadArea(quad) || cv.arcLength(c, true) >= 0.8 * perimeter(quad);
-        if (follows && isCandidate(quad, w, h)) found.push(quad);
+        if (follows && isCandidate(quad, w, h, maxCos)) found.push(quad);
       }
       c.delete(); shape.delete(); ap.delete();
     }
