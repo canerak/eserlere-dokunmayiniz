@@ -157,6 +157,14 @@ const heard = await page.evaluate(async () => {
   } catch (e) { return { error: String(e) }; }
 });
 check('the recording carries the sound', heard.peak > 0.05, JSON.stringify(heard));
+const card = await until(page, () => page.evaluate(async () => {
+  const S = window.__edn; if (!S.lastReport) return null;
+  const bmp = await createImageBitmap(S.lastReport);
+  return { type: S.lastReport.type, size: S.lastReport.size, w: bmp.width, h: bmp.height, text: S.lastReportText.lines.join(' | '), shown: getComputedStyle(document.getElementById('report')).display !== 'none' };
+}));
+check('a report of the recording is made as a 4:5 picture', card && card.type === 'image/png' && card.w === 1080 && card.h === 1350 && card.size > 30000 && card.shown, card ? `${card.size} bytes` : '');
+check('the report counts the touch and the pop', card && /cici: 1 dokunuş, 1 patlama/.test(card.text), card ? card.text : '');
+if (card) fs.writeFileSync(path.join(process.env.EDN_OUT || '/tmp', 'tutanak.png'), Buffer.from(await page.evaluate(async () => { const b = new Uint8Array(await window.__edn.lastReport.arrayBuffer()); let s = ''; for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000)); return btoa(s); }), 'base64'));
 check('the recorded sound never reaches full scale', heard.peak < 0.98, `peak ${heard.peak && heard.peak.toFixed(3)}`);
 
 // "Ölç"
@@ -206,6 +214,44 @@ await page.close();
   check('the ripple moves the picture on screen', moved.ripple > 1.5, `mean difference ${moved.ripple.toFixed(2)}`);
   check('at rest nothing changes on screen', moved.overlay < moved.camera + 1.5, `mean difference ${moved.overlay.toFixed(2)}, camera alone ${moved.camera.toFixed(2)}`);
   await still.close();
+}
+
+// 4. no pack at all: the frames are found on the wall and the camera's own view of them becomes their picture
+{
+  const page = await open();
+  await page.waitForFunction(() => !document.getElementById('scan').disabled, null, { timeout: 120000 });
+  check('the scan can start before any pack is chosen', await page.evaluate(() => document.getElementById('start').disabled));
+  await page.click('#scan');
+  const scan = await until(page, () => page.evaluate(() => { const s = window.__edn.scan; return s && s.chosen.length && { n: s.chosen.length, cands: s.cands.length, quads: s.chosen.map((c) => c.quad), W: window.__edn.W }; }), 60000);
+  check('the scan finds frames on the wall', scan && scan.n >= 2, scan ? `${scan.n} chosen of ${scan.cands} outlines` : '');
+  // where the portrait hangs in the fake camera, as found from its photo in the run above
+  const cici = [[473, 166], [651, 156], [654, 385], [473, 392]], centre = (q) => [q.reduce((a, p) => a + p[0], 0) / 4, q.reduce((a, p) => a + p[1], 0) / 4];
+  const [cx, cy] = centre(cici);
+  const hit = scan && scan.quads.find((q) => { const [x, y] = centre(q); return Math.hypot(x - cx, y - cy) < 40; });
+  check('one of them is the portrait', !!hit, hit ? JSON.stringify(hit.map((p) => p.map(Math.round))) : '');
+  // a tap on a frame away from the middle (so a mirrored tap would land elsewhere) moves to its next outline or lets it go
+  if (scan) {
+    const target = scan.quads.reduce((a, q) => (Math.abs(centre(q)[0] - scan.W / 2) > Math.abs(centre(a)[0] - scan.W / 2) ? q : a));
+    const [tx, ty] = centre(target);
+    const box = await page.locator('#ov').boundingBox(), mirrored = await page.evaluate(() => document.getElementById('view').classList.contains('mirror'));
+    const H = scan.W * box.height / box.width;
+    const sx = (mirrored ? scan.W - tx : tx) / scan.W * box.width + box.x, sy = ty / H * box.height + box.y;
+    const elsewhere = (quads) => quads.filter((q) => { const [x, y] = centre(q); return Math.hypot(x - tx, y - ty) >= 40; }).map((q) => JSON.stringify(q)).sort().join();
+    const before = await page.evaluate(() => window.__edn.scan.chosen.map((c) => c.quad));
+    await page.mouse.click(sx, sy);
+    const after = await page.evaluate(() => window.__edn.scan.chosen.map((c) => c.quad));
+    check('a tap on a chosen frame changes that frame and no other', !after.some((q) => JSON.stringify(q) === JSON.stringify(target)) && elsewhere(after) === elsewhere(before),
+      `mirrored ${mirrored}, tapped ${Math.round(tx)},${Math.round(ty)}; ${before.length} → ${after.length} chosen`);
+    await page.click('#rescan');
+  }
+  const n = await page.evaluate(() => window.__edn.scan.chosen.length);
+  await page.click('#scanDone');
+  const ready = await until(page, () => page.evaluate(() => !window.__edn.scan && window.__edn.frames.length && window.__edn.frames.map((f) => ({ found: f.found, w: f.img.naturalWidth, h: f.img.naturalHeight }))));
+  check('each chosen outline becomes a frame, already in place', ready && ready.length === n && ready.every((f) => f.found && f.w > 100), JSON.stringify(ready));
+  const stirred = await until(page, () => page.evaluate(() => window.__edn.frames.some((f) => f.ripple && f.ripple.strength > 0.1)));
+  check('a finger over a scanned frame stirs it', !!stirred);
+  await page.waitForTimeout(2500);   // long enough for the light to be matched on the scanned frames, which once threw
+  await page.close();
 }
 
 await browser.close(); server.close();

@@ -11,7 +11,9 @@ Early test. It runs entirely in the browser. The camera image never leaves the d
 - When the camera starts, the page finds each frame in the image by its own picture, so the camera can stand anywhere and the light can change.
 - The clip is warped onto the frame in perspective, matched to the room's light, and your hand and body stay in front of it.
 - Sound: while your finger pulls a clip, the clip's own sound is dragged along with it, forwards or backwards; touching plays it out. A clip without sound gets a stretched tone and a pop instead. Moving across a picture plays notes, and every frame plays from the same scale, so the whole wall is one instrument.
+- No pack at hand? "Paketsiz dene" scans the wall for frames and uses the camera's own view of each as its picture, so any wall works with no preparation. The scan is not always right; a tap on an outline steps to the next one around it, or lets it go.
 - The screen shows a mirror; the recording is saved the right way round, with the sound.
+- When a recording stops, a mock incident report (*tutanak*) is made as a 4:5 picture: the last moment as evidence, and how many times each picture was touched.
 
 ## Pack settings (`name.json`)
 

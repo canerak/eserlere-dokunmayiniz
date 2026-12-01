@@ -36,7 +36,11 @@
     background: rgba(0,0,0,.55); padding: 6px 8px; border-radius: 8px; white-space: pre; pointer-events: none; }
   #benchBox { position: fixed; inset: 0; display: none; flex-direction: column; gap: 14px; align-items: center; justify-content: center; background: rgba(0,0,0,.82); padding: 16px; }
   #benchOut { margin: 0; font: 13px/1.5 ui-monospace, Menlo, monospace; white-space: pre; max-width: 100%; overflow: auto; -webkit-user-select: text; user-select: text; }
+  #scanBox { position: fixed; left: 0; right: 0; bottom: 0; display: none; flex-direction: column; gap: 10px; align-items: center;
+    padding: 14px 14px max(14px, env(safe-area-inset-bottom)); background: linear-gradient(transparent, rgba(0,0,0,.85) 30%); text-align: center; }
+  #scanText { max-width: 460px; font-size: 14px; }
   #saved { position: fixed; top: max(8px, env(safe-area-inset-top)); right: 8px; display: none; }
+  #report { position: fixed; top: calc(max(8px, env(safe-area-inset-top)) + 52px); right: 8px; display: none; }
 </style>
 </head>
 <body>
@@ -59,12 +63,15 @@
     <button id="res1080">1080p · net</button>
   </div>
   <button id="start" class="primary" disabled>Başla</button>
+  <button id="scan" disabled>Paketsiz dene: duvarı tara</button>
+  <p style="font-size:13px">Paketsiz denemede kamera duvardaki çerçeveleri kendisi bulur; dokununca dalgalanır ve nota çalar. Tararken kadrajdan çık, duvar açık görünsün.</p>
   <p style="font-size:13px">Sesi duymak için telefonun sessiz modu kapalı olsun. Kamerayı sabitle, duvardaki çerçeve ve sen kadrajda ol.</p>
   <div id="status">Modeller yükleniyor…</div>
 </div>
 
 <div id="hud"></div>
 <button id="saved">Kaydı kaydet</button>
+<button id="report">Tutanak</button>
 <div id="bar">
   <button id="rec">● Kayıt</button>
   <button id="skel" class="on">İskelet</button>
@@ -73,6 +80,10 @@
   <button id="mask" class="on">Maske</button>
   <button id="fark" class="on">Fark</button>
   <button id="bench">Ölç</button>
+</div>
+<div id="scanBox">
+  <div id="scanText">Duvar taranıyor…</div>
+  <div class="row"><button id="rescan">Yeniden tara</button><button id="scanDone" class="primary" disabled>Başla</button></div>
 </div>
 <div id="benchBox"><pre id="benchOut"></pre><button id="benchClose">Kapat</button></div>
 

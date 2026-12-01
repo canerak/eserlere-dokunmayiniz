@@ -6,6 +6,11 @@ import { groupFiles, parseHash, normalizeSettings } from './pack.js';
 import { createState, step, stepStill } from './interaction.js';
 import { createScrub, scrubStep, createTension, tensionStep } from './sound.js';
 import { createAudio } from './audio.js';
+import { pickFrames, cycleAt } from './scan.js';
+import { traceOutlines } from './scanner.js';
+import { flatten, outputSize, quadAspect } from './flatten.js';
+import { createTally, observe, reportLines } from './report.js';
+import { drawReport } from './report-card.js';
 import { rasterizeQuads, filterArtworkBlobs } from './personmask.js';
 import { runBench, formatBench } from './bench.js';
 
@@ -124,6 +129,7 @@ async function loadGroups(groups) {
 function updateSetup() {
   const r = S.ready;
   $('start').disabled = !(r.models && r.cv && r.pack);
+  $('scan').disabled = !(r.models && r.cv);
   status(!(r.models && r.cv) ? 'Modeller yükleniyor…' : !r.pack ? 'Modeller hazır. Paket dosyalarını seç.' : 'Hazır.');
 }
 const choice = (ids, key) => ids.forEach(([id, value]) => { $(id).onclick = () => { S[key] = value; ids.forEach(([other, v]) => $(other).classList.toggle('on', v === value)); }; });
@@ -384,6 +390,7 @@ function updateFrames(now, dt) {
     if (!fr.video) {
       const still = stepStill(fr.st, fr.cfg, finger, now, dt);
       if (still.pluck) A.pluck(S.frames.indexOf(fr), still.pluck, fr.cfg.voice);
+      if (recorder) observe(S.tally, fr.name, { finger: !!finger, note: !!still.pluck });
       fr.ripple = still.ripple;
       continue;
     }
@@ -394,6 +401,7 @@ function updateFrames(now, dt) {
     if (act.pause) vid.pause();
     if (act.pop) { if (fr.sound) A.playClip(fr, act.seek ?? fr.cfg.popAt); else A.pop(); log('pop', fr.name); }
     if (act.pluck) A.pluck(S.frames.indexOf(fr), act.pluck, fr.cfg.voice);
+    if (recorder) observe(S.tally, fr.name, { finger: !!finger, pop: act.pop, note: !!act.pluck });
     // while the finger pulls, the clip's own sound follows it; a clip without sound gets a stretched tone instead
     if (fr.st.mode === 'inflate') {
       if (fr.sound) { const g = scrubStep(fr.scrub, fr.st.t, now / 1000, fr.sound.duration); if (g) A.grain(fr, g); }
@@ -454,6 +462,7 @@ function uploadClip(fr) {
 const BONES = [[0, 1], [1, 2], [2, 3], [3, 4], [0, 5], [5, 6], [6, 7], [7, 8], [5, 9], [9, 10], [10, 11], [11, 12], [9, 13], [13, 14], [14, 15], [15, 16], [13, 17], [17, 18], [18, 19], [19, 20], [0, 17]];
 let overlayDirty = false;
 function overlay() {
+  if (S.scan) { drawScan(); overlayDirty = true; return; }
   if (!S.showSkel) { if (overlayDirty) { octx.clearRect(0, 0, S.W, S.H); overlayDirty = false; } return; }
   octx.clearRect(0, 0, S.W, S.H); overlayDirty = true;
   const lw = Math.max(1.5, S.W / 600);
@@ -500,17 +509,28 @@ function toggleRecording() {
     recorder = null;
     $('rec').classList.remove('live'); $('rec').textContent = '● Kayıt'; $('saved').style.display = 'block';
     log('recorded', S.lastBlob.size, S.lastBlob.type);
+    makeReport();
   };
+  S.tally = createTally(); S.recStarted = new Date(); S.lastReport = null;
   recorder.start(1000);
-  $('rec').classList.add('live'); $('rec').textContent = '■ Durdur'; $('saved').style.display = 'none';
+  $('rec').classList.add('live'); $('rec').textContent = '■ Durdur'; $('saved').style.display = 'none'; $('report').style.display = 'none';
 }
-$('saved').onclick = async () => {
-  if (!S.lastBlob) return;
-  const ext = S.lastBlob.type.includes('mp4') ? 'mp4' : 'webm';
-  const file = new File([S.lastBlob], `eserlere-dokunmayiniz-${Date.now()}.${ext}`, { type: S.lastBlob.type });
+async function share(blob, name) {
+  const file = new File([blob], name, { type: blob.type });
   if (navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file] }); return; } catch { /* cancelled */ } }
   const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; a.click();
-};
+}
+$('saved').onclick = () => S.lastBlob && share(S.lastBlob, `eserlere-dokunmayiniz-${Date.now()}.${S.lastBlob.type.includes('mp4') ? 'mp4' : 'webm'}`);
+$('report').onclick = () => S.lastReport && share(S.lastReport, `tutanak-${Date.now()}.png`);
+// the report of the recording just made: the last moment as the recording saw it (not mirrored), and the counts
+function makeReport() {
+  render();
+  const still = document.createElement('canvas');
+  still.width = S.W; still.height = S.H;
+  still.getContext('2d').drawImage(glc, 0, 0);
+  S.lastReportText = reportLines(S.tally, { started: S.recStarted, ended: new Date() });
+  drawReport(S.lastReportText, still).toBlob((b) => { S.lastReport = b; $('report').style.display = 'block'; }, 'image/png');
+}
 
 // ---------- measure ("Ölç") ----------
 const fresh = () => ({ frames: 0, loops: 0, loop: 0, hand: 0, hands: 0, seg: 0, segs: 0, since: performance.now() });
@@ -570,7 +590,8 @@ function loop(now) {
   }
   if (now - lastFind > 1500 && S.frames.some((f) => !f.found)) { lastFind = now; findFrames(); }
   else if (now - lastLight > 1000) { lastLight = now; refreshLight(); }
-  updateFrames(now, dt); render(); overlay();
+  if (!S.scan) updateFrames(now, dt);
+  render(); overlay();
   if (recorder && S.recWithOverlay) { rctx.drawImage(glc, 0, 0); if (S.showSkel) rctx.drawImage(ov, 0, 0); }
   count('loop', performance.now() - t0);
   if (now - lastHud > 500) {
@@ -585,6 +606,81 @@ function loop(now) {
 // for tests: draw and read back within one task (the drawing surface is not kept between frames)
 S.snap = () => { render(); return glc.toDataURL('image/jpeg', 0.85); };
 S.occlusion = () => (lastOcclusion ? { w: segCv.width, h: segCv.height, data: Array.from(lastOcclusion) } : null);
+
+// ---------- without a pack: find the frames on the wall ----------
+// the camera's own view of each frame becomes its picture, so the rest of the app works as with a photo
+function scanWall() {
+  const s = Math.min(1, 960 / Math.max(S.W, S.H));
+  grab.width = Math.round(S.W * s); grab.height = Math.round(S.H * s);
+  gctx.drawImage(cam, 0, 0, grab.width, grab.height);
+  const cands = traceOutlines(cv, gctx.getImageData(0, 0, grab.width, grab.height))
+    .map((c) => ({ ...c, quad: c.quad.map(([x, y]) => [x / s, y / s]), area: c.area / (s * s) }));
+  S.scan = { cands, chosen: pickFrames(cands) };
+  scanText();
+}
+function scanText() {
+  const n = S.scan.chosen.length;
+  $('scanText').textContent = n
+    ? `${n} çerçeve bulundu. Yanlış olanın ya da bulunmamış bir çerçevenin üstüne dokun; her dokunuş bir sonraki çizgiye geçer.`
+    : 'Çerçeve bulunamadı. Işığı artır ya da kamerayı duvara daha dik tut, sonra yeniden tara.';
+  $('scanDone').disabled = n === 0;
+}
+function drawScan() {
+  octx.clearRect(0, 0, S.W, S.H);
+  const lw = Math.max(1.5, S.W / 500);
+  const path = (q) => { octx.beginPath(); q.forEach(([x, y], i) => (i ? octx.lineTo(x, y) : octx.moveTo(x, y))); octx.closePath(); };
+  // a dark line under each light one, so outlines read on a white wall as well as on a dark frame
+  const stroke = (q, width, colour, dash) => {
+    octx.setLineDash(dash); path(q);
+    octx.lineWidth = width * 2.2; octx.strokeStyle = 'rgba(0,0,0,.55)'; octx.stroke();
+    octx.lineWidth = width; octx.strokeStyle = colour; octx.stroke();
+  };
+  for (const c of S.scan.cands) if (!S.scan.chosen.includes(c)) stroke(c.quad, lw, 'rgba(232,226,212,.6)', [lw * 3, lw * 3]);
+  for (const c of S.scan.chosen) stroke(c.quad, lw * 2.5, '#e8e2d4', []);
+  octx.setLineDash([]);
+}
+ov.addEventListener('pointerdown', (e) => {
+  if (!S.scan) return;
+  const r = ov.getBoundingClientRect();
+  let x = ((e.clientX - r.left) / r.width) * S.W;
+  const y = ((e.clientY - r.top) / r.height) * S.H;
+  if ($('view').classList.contains('mirror')) x = S.W - x;
+  S.scan.chosen = cycleAt(S.scan.cands, S.scan.chosen, x, y);
+  scanText();
+});
+$('rescan').onclick = () => scanWall();
+$('scanDone').onclick = async () => {
+  $('scanDone').disabled = true;
+  grab.width = S.W; grab.height = S.H; gctx.drawImage(cam, 0, 0);
+  const px = gctx.getImageData(0, 0, S.W, S.H), quads = S.scan.chosen.map((c) => c.quad);
+  const groups = await Promise.all(quads.map(async (q, i) => {
+    const [ow, oh] = outputSize(quadAspect(q), 768), c = document.createElement('canvas');
+    c.width = ow; c.height = oh;
+    c.getContext('2d').putImageData(new ImageData(flatten(px.data, S.W, S.H, q, ow, oh), ow, oh), 0, 0);
+    return { name: `cerceve-${i + 1}`, img: await new Promise((res) => c.toBlob(res, 'image/jpeg', 0.9)) };
+  }));
+  await loadGroups(groups);
+  // the camera has not moved since the scan, so each frame is already where it was traced
+  S.frames.forEach((fr, i) => { referenceFeatures(fr); fr.H = Hm.squareToQuad(quads[i]); fr.Hinv = Hm.inv(fr.H); fr.quad = quads[i]; fr.found = true; fr.inliers = 0; });
+  frameMap = null;
+  await Promise.all(S.frames.map((fr) => A.load(fr)));
+  S.scan = null;
+  $('scanBox').style.display = 'none'; $('bar').style.display = 'flex'; $('hud').style.display = 'block';
+};
+$('scan').onclick = async () => {
+  $('scan').disabled = true; $('start').disabled = true; status('Kamera açılıyor…');
+  try {
+    A = S.audio = createAudio(); await A.ctx.resume();
+    S.frames = [];
+    await startCamera();
+  } catch (e) { status('Kamera açılamadı: ' + e.message); updateSetup(); return; }
+  $('setup').style.display = 'none'; $('scanBox').style.display = 'flex';
+  S.scan = { cands: [], chosen: [] };
+  requestAnimationFrame(loop);
+  // give the camera a moment to settle its exposure before tracing
+  const wait = () => (S.W ? setTimeout(scanWall, 900) : setTimeout(wait, 100));
+  wait();
+};
 
 // ---------- start ----------
 $('start').onclick = async () => {
