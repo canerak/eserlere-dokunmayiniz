@@ -23,7 +23,6 @@ test('a finger inside reach starts inflating and drags the clip along', () => {
   assert.ok(s.t > 0.5 && s.t < cfg.inflateEnd, `t ${s.t}`);
   assert.ok(Math.abs(a.seek - s.t) < 1e-9);
   assert.equal(a.alphaTarget, 1);
-  assert.ok(a.hum > 0 && a.hum <= 1);
 });
 
 test('pulling the finger away deflates back to idle', () => {
@@ -72,19 +71,25 @@ test('a clip shorter than its pop time still pops and finishes', () => {
   assert.equal(s.mode, 'cool');
 });
 
-test('moving across the picture plays a note per cell, but not on first entry', () => {
+test('moving across the picture names the cell entered, but not on first entry', () => {
   const s = createState();
   const first = step(s, cfg, { u: 0.9, v: 0.1 }, 1000, 0.033, clip());
   assert.equal(first.pluck, null);
   const second = step(s, cfg, { u: 0.9, v: 0.9 }, 1033, 0.033, clip());
-  assert.ok(second.pluck > 0);
+  assert.deepEqual(second.pluck, { cx: 3, cy: 3 });
   assert.equal(step(s, cfg, { u: 0.9, v: 0.9 }, 1066, 0.033, clip()).pluck, null);
+});
+
+test('a finger just outside the picture counts as its edge cell', () => {
+  const s = createState();
+  step(s, cfg, { u: 0.5, v: 0.5 }, 1000, 0.033, clip());
+  assert.deepEqual(step(s, cfg, { u: -0.04, v: 1.04 }, 1033, 0.033, clip()).pluck, { cx: 0, cy: 3 });
 });
 
 // ---- pictures without a clip ----
 import { stepStill } from '../src/interaction.js';
 
-const still = { hs: { x: 0.5, y: 0.5, r0: 0.1, r1: 0.1, reach: 0.6 }, scale: [261.63, 293.66, 329.63, 392.0, 440.0], aspect: 4 / 3 };
+const still = { hs: { x: 0.5, y: 0.5, r0: 0.1, r1: 0.1, reach: 0.6 }, aspect: 4 / 3 };
 const runStill = (s, finger, seconds, from = 0) => { let out; for (let t = 0; t < seconds; t += 1 / 30) out = stepStill(s, still, typeof finger === 'function' ? finger(t) : finger, (from + t) * 1000, 1 / 30); return out; };
 
 test('a picture without a clip stays untouched while no finger is over it', () => {
@@ -141,5 +146,5 @@ test('a picture without a clip plays notes as the finger crosses it', () => {
   const s = createState();
   stepStill(s, still, { u: 0.1, v: 0.1 }, 0, 1 / 30);
   const out = stepStill(s, still, { u: 0.4, v: 0.1 }, 33, 1 / 30);
-  assert.equal(out.pluck, still.scale[1] * 2);
+  assert.deepEqual(out.pluck, { cx: 1, cy: 0 });
 });

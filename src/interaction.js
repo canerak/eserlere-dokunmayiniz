@@ -8,14 +8,14 @@ export const createState = () => ({ mode: 'idle', t: 0, alpha: 0, lastCell: null
 const clamp01 = (v) => Math.min(1, Math.max(0, v));
 const GRID = 4;
 
-// a note each time the finger crosses into another cell of the picture
-function note(s, finger, scale) {
+// the cell of the picture the finger has just crossed into, for a note; null on first entry and while it stays
+function note(s, finger) {
   const cx = Math.min(GRID - 1, Math.max(0, Math.floor(finger.u * GRID)));
   const cy = Math.min(GRID - 1, Math.max(0, Math.floor(finger.v * GRID)));
   const cell = cx + ',' + cy;
   const crossed = s.lastCell !== null && cell !== s.lastCell;
   s.lastCell = cell;
-  return crossed ? scale[cx % scale.length] * 2 ** (1 - cy * 0.5) : null;
+  return crossed ? { cx, cy } : null;
 }
 
 /**
@@ -25,14 +25,14 @@ function note(s, finger, scale) {
  * @param now    milliseconds
  * @param dt     seconds since the last step
  * @param clip   {time, duration, ended, seeking}
- * @returns {{seek: number|null, play: boolean, pause: boolean, pop: boolean, pluck: number|null, alphaTarget: number, hum: number}}
+ * @returns {{seek: number|null, play: boolean, pause: boolean, pop: boolean, pluck: {cx: number, cy: number}|null, alphaTarget: number}}
  */
 export function step(s, cfg, finger, now, dt, clip) {
-  const { hs, inflateEnd, popAt, scale } = cfg;
-  const out = { seek: null, play: false, pause: false, pop: false, pluck: null, alphaTarget: 0, hum: 0 };
+  const { hs, inflateEnd, popAt } = cfg;
+  const out = { seek: null, play: false, pause: false, pop: false, pluck: null, alphaTarget: 0 };
   const d = finger ? Math.hypot(finger.u - hs.x, (finger.v - hs.y) * cfg.aspect) : Infinity;
 
-  if (finger && s.mode !== 'pop') out.pluck = note(s, finger, scale);
+  if (finger && s.mode !== 'pop') out.pluck = note(s, finger);
   else if (!finger) s.lastCell = null;
 
   if (s.mode === 'idle' && d < hs.reach) s.mode = 'inflate';
@@ -58,7 +58,6 @@ export function step(s, cfg, finger, now, dt, clip) {
 
   // quick fade: half-transparent in-between frames read as a double image
   s.alpha += (out.alphaTarget - s.alpha) * Math.min(1, dt * 22);
-  out.hum = s.mode === 'inflate' ? clamp01(s.t / inflateEnd) : 0;
   return out;
 }
 
@@ -72,7 +71,7 @@ const HELD = 0.25, ARRIVE = 0.35, FEED = 2.2, SETTLE = 0.7, TRAVEL = 9;
 export function stepStill(s, cfg, finger, now, dt) {
   let pluck = null;
   if (finger) {
-    pluck = note(s, finger, cfg.scale);
+    pluck = note(s, finger);
     if (s.lastFinger) {
       s.energy += FEED * Math.hypot(finger.u - s.lastFinger.u, (finger.v - s.lastFinger.v) * cfg.aspect);
       const k = Math.min(1, dt * 12);

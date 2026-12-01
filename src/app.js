@@ -4,6 +4,8 @@ import * as Hm from './homography.js';
 import { fitGainOffset } from './light.js';
 import { groupFiles, parseHash, normalizeSettings } from './pack.js';
 import { createState, step, stepStill } from './interaction.js';
+import { createScrub, scrubStep, createTension, tensionStep } from './sound.js';
+import { createAudio } from './audio.js';
 import { rasterizeQuads, filterArtworkBlobs } from './personmask.js';
 import { runBench, formatBench } from './bench.js';
 
@@ -78,8 +80,8 @@ async function loadFromHash() {
   try {
     const get = (u) => fetch(u).then((r) => { if (!r.ok) throw new Error(r.status + ' ' + u); return r.blob(); });
     const groups = await Promise.all(pack.frames.map(async (f) => {
-      const [img, vid] = await Promise.all([get(f.image), f.clip ? get(f.clip) : null]);
-      return { name: f.name, img, vid, cfg: f.settings };
+      const [img, vid, aud] = await Promise.all([get(f.image), f.clip ? get(f.clip) : null, f.audio ? get(f.audio) : null]);
+      return { name: f.name, img, vid, aud, cfg: f.settings };
     }));
     await loadGroups(groups);
   } catch (e) { status('Paket indirilemedi: ' + e.message); }
@@ -107,13 +109,14 @@ async function loadGroups(groups) {
     }
     S.frames.push({
       name: g.name, img, video, fill, aspect, cfg: { ...normalizeSettings(g.cfg, video ? video.duration : undefined), aspect }, st: createState(), ripple: null,
+      aud: g.aud || null, sound: null, soundBack: null, playing: null, tone: null, scrub: createScrub(), tension: createTension(),
       H: null, Hinv: null, quad: null, found: false, inliers: 0, finger: null,
       gain: [1, 1, 1], off: [0, 0, 0], tex: null, maskTex: null,
     });
   }
   const list = $('packs');
   list.textContent = '';
-  const lines = S.frames.length ? S.frames.map((f) => (f.video ? `${f.name} · klip ${f.video.duration.toFixed(1)} sn` : `${f.name} · klipsiz`)) : ['Resim bulunamadı'];
+  const lines = S.frames.length ? S.frames.map((f) => (f.video ? `${f.name} · klip ${f.video.duration.toFixed(1)} sn` : `${f.name} · klipsiz`) + (f.aud ? ' · sesli' : '')) : ['Resim bulunamadı'];
   for (const text of lines) { const li = document.createElement('li'); li.textContent = text; list.appendChild(li); }
   S.ready.pack = S.frames.length > 0;
   updateSetup();
@@ -129,35 +132,8 @@ choice([['res720', 720], ['res1080', 1080]], 'res');
 loadFromHash();
 
 // ---------- sound ----------
-let actx = null, master = null, recDest = null;
-function audioInit() {
-  try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch { /* older Safari */ }
-  actx = new (window.AudioContext || window.webkitAudioContext)();
-  master = actx.createGain(); master.gain.value = 0.9; master.connect(actx.destination);
-  recDest = actx.createMediaStreamDestination(); master.connect(recDest);
-  for (const fr of S.frames) {
-    const o = actx.createOscillator(), g = actx.createGain();
-    o.type = 'triangle'; o.frequency.value = 200; g.gain.value = 0; o.connect(g).connect(master); o.start();
-    fr.hum = { o, g };
-  }
-}
-function pluck(freq, vol = 0.12) {
-  const t = actx.currentTime, o = actx.createOscillator(), g = actx.createGain();
-  o.type = 'triangle'; o.frequency.value = freq;
-  g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(vol, t + 0.008); g.gain.exponentialRampToValueAtTime(0.0008, t + 0.55);
-  o.connect(g).connect(master); o.start(t); o.stop(t + 0.6);
-}
-function popSound() {
-  const t = actx.currentTime, n = Math.floor(actx.sampleRate * 0.12), buf = actx.createBuffer(1, n, actx.sampleRate), d = buf.getChannelData(0);
-  for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / n) ** 3;
-  const src = actx.createBufferSource(), bp = actx.createBiquadFilter(), g = actx.createGain();
-  src.buffer = buf; bp.type = 'bandpass'; bp.frequency.value = 1400; bp.Q.value = 0.8; g.gain.value = 0.9;
-  src.connect(bp).connect(g).connect(master); src.start(t);
-  const o = actx.createOscillator(), og = actx.createGain();
-  o.type = 'sine'; o.frequency.setValueAtTime(700, t); o.frequency.exponentialRampToValueAtTime(110, t + 0.12);
-  og.gain.setValueAtTime(0.5, t); og.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
-  o.connect(og).connect(master); o.start(t); o.stop(t + 0.2);
-}
+// made on the start tap (browsers only allow sound after one); see audio.js
+let A = null;
 
 // ---------- camera ----------
 const cam = document.createElement('video');
@@ -407,7 +383,7 @@ function updateFrames(now, dt) {
     fr.finger = finger;
     if (!fr.video) {
       const still = stepStill(fr.st, fr.cfg, finger, now, dt);
-      if (still.pluck) pluck(still.pluck);
+      if (still.pluck) A.pluck(S.frames.indexOf(fr), still.pluck, fr.cfg.voice);
       fr.ripple = still.ripple;
       continue;
     }
@@ -416,12 +392,16 @@ function updateFrames(now, dt) {
     if (act.seek !== null) vid.currentTime = act.seek;
     if (act.play) vid.play().catch(() => {});
     if (act.pause) vid.pause();
-    if (act.pop) { popSound(); log('pop', fr.name); }
-    if (act.pluck) pluck(act.pluck);
-    if (fr.hum) {
-      const t = actx.currentTime;
-      fr.hum.o.frequency.setTargetAtTime(170 + 520 * act.hum, t, 0.05);
-      fr.hum.g.gain.setTargetAtTime(0.07 * act.hum * fr.st.alpha, t, 0.05);
+    if (act.pop) { if (fr.sound) A.playClip(fr, act.seek ?? fr.cfg.popAt); else A.pop(); log('pop', fr.name); }
+    if (act.pluck) A.pluck(S.frames.indexOf(fr), act.pluck, fr.cfg.voice);
+    // while the finger pulls, the clip's own sound follows it; a clip without sound gets a stretched tone instead
+    if (fr.st.mode === 'inflate') {
+      if (fr.sound) { const g = scrubStep(fr.scrub, fr.st.t, now / 1000, fr.sound.duration); if (g) A.grain(fr, g); }
+      else { const t = tensionStep(fr.tension, fr.st.t, fr.cfg.inflateEnd, dt); A.tone(fr, t.freq, t.gain * fr.st.alpha); }
+    } else {
+      A.tone(fr, 0, 0);
+      fr.scrub = createScrub(); fr.tension = createTension();   // the next pull starts fresh
+      if (fr.st.mode === 'idle') A.stopClip(fr);
     }
   }
 }
@@ -512,7 +492,7 @@ function toggleRecording() {
   S.recWithOverlay = S.showSkel;
   let st;
   if (S.recWithOverlay) { recCv.width = S.W; recCv.height = S.H; st = recCv.captureStream(30); } else st = glc.captureStream(30);
-  recDest.stream.getAudioTracks().forEach((t) => st.addTrack(t));
+  A.stream.getAudioTracks().forEach((t) => st.addTrack(t));
   recorder = recorderFor(st, 12e6); chunks = [];
   recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
   recorder.onstop = () => {
@@ -610,7 +590,8 @@ S.occlusion = () => (lastOcclusion ? { w: segCv.width, h: segCv.height, data: Ar
 $('start').onclick = async () => {
   $('start').disabled = true; status('Kamera açılıyor…');
   try {
-    audioInit(); await actx.resume();
+    A = S.audio = createAudio(); await A.ctx.resume();
+    await Promise.all(S.frames.map((fr) => A.load(fr)));
     for (const fr of S.frames) { if (!fr.video) continue; try { await fr.video.play(); fr.video.pause(); fr.video.currentTime = 0; } catch (e) { log('clip unlock', e); } }
     await startCamera();
   } catch (e) { status('Kamera açılamadı: ' + e.message); $('start').disabled = false; return; }

@@ -1,11 +1,11 @@
 // A pack is what one frame on the wall needs: a straight-on photo, and optionally a clip and settings.
 
-const IMAGE = /\.(jpe?g|png|webp|heic)$/i, VIDEO = /\.(mp4|mov|m4v|webm)$/i, JSON_FILE = /\.json$/i;
-const DEFAULT_SCALE = [261.63, 293.66, 329.63, 392.0, 440.0];
+const IMAGE = /\.(jpe?g|png|webp|heic)$/i, VIDEO = /\.(mp4|mov|m4v|webm)$/i, AUDIO = /\.(m4a|mp3|wav|aac)$/i, JSON_FILE = /\.json$/i;
+const VOICES = ['string', 'bell', 'wood'];
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
-/** Pair picked files by name: cici.jpg (+ cici.mp4, + cici.json) → one frame. A clip or settings file without its picture is left out. */
+/** Pair picked files by name: cici.jpg (+ cici.mp4, cici.m4a, cici.json) → one frame. Anything without its picture is left out. */
 export function groupFiles(files) {
   const groups = new Map();
   for (const f of files) {
@@ -13,6 +13,7 @@ export function groupFiles(files) {
     const g = groups.get(stem) || { name: stem };
     const type = f.type || '';
     if (type.startsWith('image/') || IMAGE.test(f.name)) g.img = f;
+    else if (type.startsWith('audio/') || AUDIO.test(f.name)) g.aud = f;
     else if (type.startsWith('video/') || VIDEO.test(f.name)) g.vid = f;
     else if (/json$/i.test(type) || JSON_FILE.test(f.name)) g.json = f;
     groups.set(stem, g);
@@ -34,10 +35,11 @@ export function parseHash(hash) {
   if (!data || !Array.isArray(data.frames) || !data.frames.length) return null;
   const frames = [];
   for (const f of data.frames) {
-    if (!f || !isHttps(f.image) || (f.clip !== undefined && !isHttps(f.clip))) return null;
+    if (!f || !isHttps(f.image) || (f.clip !== undefined && !isHttps(f.clip)) || (f.audio !== undefined && !isHttps(f.audio))) return null;
     const name = typeof f.name === 'string' && f.name ? f.name.slice(0, 60) : 'cerceve';
     const frame = { name, image: f.image };
     if (f.clip) frame.clip = f.clip;
+    if (f.audio) frame.audio = f.audio;
     if (f.settings && typeof f.settings === 'object') frame.settings = f.settings;
     frames.push(frame);
   }
@@ -64,6 +66,7 @@ export function normalizeSettings(cfg, duration) {
   const hs = { x: clamp(num(h.x) ?? 0.5, 0, 1), y: clamp(num(h.y) ?? 0.5, 0, 1), r0, r1, reach: reachIn > r1 ? reachIn : r1 + 0.2 };
   const inflateEnd = clamp(num(c.inflateEnd) ?? dur * 0.35, 0.1, Math.max(0.1, dur - 0.1));
   const popAt = clamp(num(c.popAt) ?? inflateEnd, 0, Math.max(0, dur - 0.05));
-  const scaleIn = Array.isArray(c.scale) ? c.scale.filter((v) => num(v) !== null && v > 0) : [];
-  return { hs, inflateEnd, popAt, scale: scaleIn.length ? scaleIn : DEFAULT_SCALE.slice(), mask: decodeMask(c.mask) };
+  // notes come from one scale for the whole wall (sound.js); a frame only picks the instrument
+  const voice = VOICES.includes(c.voice) ? c.voice : 'string';
+  return { hs, inflateEnd, popAt, voice, mask: decodeMask(c.mask) };
 }

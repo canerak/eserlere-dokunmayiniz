@@ -1,6 +1,6 @@
 // End-to-end check in headless Chrome with a fake camera.
 //   EDN_CAM   a .y4m video of someone pointing at a framed picture (the fake camera)
-//   EDN_PACK  folder holding that picture's pack: <name>.jpg, <name>.mp4, <name>.json
+//   EDN_PACK  folder holding that picture's pack: <name>.jpg, <name>.mp4, <name>.json, and <name>.m4a to check the clip's sound
 //   EDN_CDN   optional folder with local copies of the libraries and models (see MAP below)
 //   CHROME    path to Chrome (default /usr/bin/google-chrome)
 // Needs `npm i --no-save playwright-core`.
@@ -58,13 +58,39 @@ const until = async (page, fn, ms = 20000) => { const end = Date.now() + ms; whi
 // 2. the whole flow
 const page = await open();
 await page.waitForFunction(() => document.getElementById('status').textContent.includes('Modeller hazır'), null, { timeout: 120000 });
-await page.setInputFiles('#files', fs.readdirSync(EDN_PACK).filter((f) => /\.(jpe?g|png|mp4|json)$/i.test(f)).map((f) => path.join(EDN_PACK, f)));
+const withSound = fs.readdirSync(EDN_PACK).some((f) => /\.m4a$/i.test(f));
+await page.setInputFiles('#files', fs.readdirSync(EDN_PACK).filter((f) => /\.(jpe?g|png|mp4|m4a|json)$/i.test(f)).map((f) => path.join(EDN_PACK, f)));
 await page.waitForFunction(() => !document.getElementById('start').disabled, null, { timeout: 30000 });
+if (withSound) check('a pack with a sound file is listed as having sound', (await page.textContent('#packs')).includes('sesli'), await page.textContent('#packs'));
 await page.click('#start');
+if (withSound) check("the clip's sound is decoded", !!(await until(page, () => page.evaluate(() => window.__edn.frames[0].sound && window.__edn.frames[0].sound.duration))));
 check('the frame is found from its own picture', !!(await until(page, async () => (await frame0(page))?.found)));
 check('a hand is tracked', !!(await until(page, () => page.evaluate(() => window.__edn.hands.length > 0))));
 const inflating = await until(page, async () => { const f = await frame0(page); return f && f.mode === 'inflate' && f.t > 0.2 && f; });
 check('a finger near the hotspot drags the clip forward', !!inflating, inflating ? `t=${inflating.t.toFixed(2)}` : '');
+// the finger in the fake camera holds still, so the pull is moved instead: the hotspot slides away from the finger
+// in steps, which lets the clip back down the way a finger drawing away would
+{
+  const before = await page.evaluate(() => ({ ...window.__edn.audio.stats }));
+  const start = await page.evaluate(() => { const f = window.__edn.frames[0]; return { x: f.cfg.hs.x, y: f.cfg.hs.y }; });
+  for (let k = 1; k <= 10; k++) {
+    await page.evaluate(({ k, start }) => {
+      const f = window.__edn.frames[0], h = f.cfg.hs, u = f.finger ? f.finger.u : start.x, v = f.finger ? f.finger.v : start.y;
+      const d0 = Math.hypot(start.x - u, (start.y - v) * f.aspect) || 0.01, d = d0 + (h.reach * 0.92 - d0) * (k / 10);
+      h.x = u + ((start.x - u) / d0) * d; h.y = v + ((start.y - v) / d0) * d;
+    }, { k, start });
+    await page.waitForTimeout(450);
+  }
+  const after = await page.evaluate(() => ({ ...window.__edn.audio.stats, mode: window.__edn.frames[0].st.mode, t: window.__edn.frames[0].st.t }));
+  if (withSound) check("dragging the clip plays its own sound along", after.grains - before.grains >= 3, `${after.grains - before.grains} grains, t=${after.t.toFixed(2)}`);
+  else check('dragging a clip without sound stretches a tone', after.toneMax > 0.05, `loudest ${after.toneMax.toFixed(2)}`);
+  await page.evaluate((start) => { const h = window.__edn.frames[0].cfg.hs; h.x = start.x; h.y = start.y; }, start);
+}
+{
+  const notes = await page.evaluate(() => { const A = window.__edn.audio; A.pluck(1, { cx: 2, cy: 1 }, 'bell'); A.pluck(0, { cx: 0, cy: 3 }, 'wood'); return A.stats.plucks.slice(-2); });
+  const ok = notes.length === 2 && notes.every((f) => { const s = 12 * Math.log2(f / 196); return Math.abs(s - Math.round(s)) < 1e-6 && [0, 2, 4, 7, 9].includes(((Math.round(s) % 12) + 12) % 12); });
+  check('notes are played from the wall\'s scale', ok, notes.map((f) => f.toFixed(1)).join(', '));
+}
 
 // the clip must show its picture from the first drawn frame, never a blank rectangle
 {
@@ -110,15 +136,28 @@ const occ = await until(page, () => page.evaluate(() => {
 check('the face in the print is not masked as a person', occ && occ.face === 0, JSON.stringify(occ));
 check('the real person is masked', occ && occ.bodyShare > 0.05, occ ? `share ${occ.bodyShare.toFixed(2)}` : '');
 
-// touching the hotspot pops, the clip plays out and the frame rests
+// touching the hotspot pops, the clip plays out and the frame rests; all of it recorded with the skeleton off
+await page.click('#skel'); await page.click('#rec');
 await page.evaluate(() => { const f = window.__edn.frames[0]; f.cfg.hs.x = f.finger.u; f.cfg.hs.y = f.finger.v; });
 check('touching the hotspot pops', !!(await until(page, async () => ['pop', 'cool'].includes((await frame0(page)).mode))));
+{
+  const st = await page.evaluate(() => window.__edn.audio.stats);
+  if (withSound) check("the pop plays the clip's own sound", st.clipPlays >= 1 && st.pops === 0, JSON.stringify({ clipPlays: st.clipPlays, pops: st.pops }));
+  else check('a clip without sound pops with a made-up pop', st.pops >= 1);
+}
 check('the clip plays out and the frame rests', !!(await until(page, async () => (await frame0(page)).mode === 'cool', 40000)));
-
-// recording with the skeleton off
-await page.click('#skel'); await page.click('#rec'); await page.waitForTimeout(2500); await page.click('#rec');
+await page.click('#rec');
 const size = await until(page, () => page.evaluate(() => window.__edn.lastBlob && window.__edn.lastBlob.size));
 check('a recording is produced', size > 10000, `${size} bytes`);
+const heard = await page.evaluate(async () => {
+  try {
+    const buf = await new OfflineAudioContext(1, 1, 48000).decodeAudioData(await window.__edn.lastBlob.arrayBuffer());
+    const d = buf.getChannelData(0); let s = 0, peak = 0; for (const v of d) { s += v * v; peak = Math.max(peak, Math.abs(v)); }
+    return { rms: Math.sqrt(s / d.length), peak, seconds: buf.duration };
+  } catch (e) { return { error: String(e) }; }
+});
+check('the recording carries the sound', heard.peak > 0.05, JSON.stringify(heard));
+check('the recorded sound never reaches full scale', heard.peak < 0.98, `peak ${heard.peak && heard.peak.toFixed(3)}`);
 
 // "Ölç"
 await page.click('#bench');

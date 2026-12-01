@@ -138,7 +138,7 @@ function drawSpot() {
   g.setLineDash([]);
   g.fillStyle = '#e8e2d4'; g.beginPath(); g.arc(x, y, line * 2, 0, Math.PI * 2); g.fill();
   for (const id of ['r0', 'r1', 'reach']) { $(id).value = s[id]; $(id + 'v').textContent = s[id].toFixed(2); }
-  $('names').textContent = `${fileName()}.jpg, ${fileName()}.json, ${fileName()}.mp4`;
+  $('names').textContent = `${fileName()}.jpg, ${fileName()}.json, ${fileName()}.mp4, ${fileName()}.m4a`;
 }
 
 E.settings = () => hotspotSettings(E.spot);

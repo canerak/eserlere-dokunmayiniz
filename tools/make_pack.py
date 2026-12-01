@@ -3,14 +3,16 @@
 
     python3 tools/make_pack.py --photo cici.jpg --clip raw.mp4 --name cici --out pack/ --hotspot 0.30,0.46,0.11,0.19
 
-Writes <name>.jpg, <name>.mp4 and <name>.json into --out. Needs opencv-python, numpy and ffmpeg.
+Writes <name>.jpg, <name>.mp4 and <name>.json into --out, and <name>.m4a when the clip has sound.
+Needs opencv-python, numpy and ffmpeg.
 
 What it does to the clip, so it sits on the real picture without a seam:
   1. lines the clip's first frame up with the photo (clips come back slightly shifted and scaled),
   2. matches its colours to the photo,
   3. cuts it at the frame, in its second half, that looks most like the photo, and fades the last frames into it,
   4. marks where the clip actually moves, so only that part is drawn over the wall,
-  5. encodes every frame as a key frame, so a finger can drag the clip back and forth.
+  5. encodes every frame as a key frame, so a finger can drag the clip back and forth,
+  6. keeps the clip's sound beside it, cut and faded to match, so the finger can drag the sound along too.
 """
 import argparse, base64, json, os, subprocess, sys
 
@@ -127,6 +129,21 @@ def encode(frames, fps, path):
         sys.exit('ffmpeg failed')
 
 
+def has_sound(path):
+    out = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'a', '-show_entries', 'stream=index', '-of', 'csv=p=0', path],
+                         capture_output=True, text=True)
+    return out.returncode == 0 and out.stdout.strip() != ''
+
+
+def encode_sound(clip, duration, fade, path):
+    """The clip's sound from its start, cut where the picture was cut and faded out over the same last frames."""
+    ff = subprocess.run(['ffmpeg', '-y', '-loglevel', 'error', '-i', clip, '-vn', '-t', f'{duration:.3f}',
+                         '-af', f'afade=t=out:st={max(0.0, duration - fade):.3f}:d={fade:.3f}', '-ac', '1', '-ar', '48000',
+                         '-c:a', 'aac', '-b:a', '128k', '-map_metadata', '-1', '-fflags', '+bitexact', '-flags:a', '+bitexact', path])
+    if ff.returncode != 0:
+        sys.exit('ffmpeg failed on the sound')
+
+
 def read_hotspot(numbers, reach, settings_path):
     """The touch point as the settings file stores it: from --hotspot when given, else from a settings file, else None."""
     if numbers:
@@ -170,7 +187,7 @@ def main():
     pop_at = args.pop_at if args.pop_at is not None else find_pop(frames, fps, hotspot and [hotspot['x'], hotspot['y'], hotspot['r0'], hotspot['r1']])
     duration = len(frames) / fps
     pop_at = round(min(pop_at, duration - 0.2), 2)
-    settings = {'inflateEnd': round(max(0.1, pop_at - 0.06), 2), 'popAt': pop_at, 'scale': [261.63, 293.66, 329.63, 392.0, 440.0]}
+    settings = {'inflateEnd': round(max(0.1, pop_at - 0.06), 2), 'popAt': pop_at}
     if hotspot:
         settings['hotspot'] = hotspot
     grid, coverage = motion_mask(frames)
@@ -181,10 +198,15 @@ def main():
     base = os.path.join(args.out, args.name)
     cv2.imwrite(base + '.jpg', photo, [cv2.IMWRITE_JPEG_QUALITY, 93])
     encode(frames, fps, base + '.mp4')
+    sound = has_sound(args.clip)
+    if sound:
+        encode_sound(args.clip, duration, FADE_FRAMES / fps, base + '.m4a')
+    elif os.path.exists(base + '.m4a'):
+        os.remove(base + '.m4a')   # left over from an earlier run with a clip that had sound
     with open(base + '.json', 'w') as f:
         json.dump(settings, f)
 
-    print(f'{args.name}: {duration:.2f} s, reaction at {pop_at:.2f} s')
+    print(f'{args.name}: {duration:.2f} s, reaction at {pop_at:.2f} s, ' + ('sound kept' if sound else 'no sound in the clip'))
     print(f'  first frame vs photo {start_diff:.1f}, last frame vs photo {end_diff:.1f} (lower is closer; above 8 the seam may show)')
     if 'mask' in settings:
         print(f'  the clip moves over {coverage * 100:.0f}% of the picture; the rest stays real')

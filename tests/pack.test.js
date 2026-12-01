@@ -58,17 +58,17 @@ test('missing settings fall back to defaults that fit the clip', () => {
   assert.deepEqual(s.hs, { x: 0.5, y: 0.5, r0: 0.1, r1: 0.1, reach: 0.6 });
   assert.equal(s.inflateEnd, 1.75);
   assert.equal(s.popAt, 1.75);
-  assert.equal(s.scale.length, 5);
+  assert.equal(s.voice, 'string');
   assert.equal(s.mask, null);
 });
 
 test('text where a number belongs is ignored', () => {
-  const s = normalizeSettings({ hotspot: { x: 'left', y: 0.4, r0: null }, inflateEnd: 'soon', scale: ['do', 440] }, 4);
+  const s = normalizeSettings({ hotspot: { x: 'left', y: 0.4, r0: null }, inflateEnd: 'soon', voice: 7 }, 4);
   assert.equal(s.hs.x, 0.5);
   assert.equal(s.hs.y, 0.4);
   assert.equal(s.hs.r0, 0.1);
   assert.equal(s.inflateEnd, 1.4);
-  assert.deepEqual(s.scale, [440]);
+  assert.equal(s.voice, 'string');
 });
 
 test('a clip shorter than its pop time still pops inside the clip', () => {
@@ -82,4 +82,38 @@ test('a motion mask is decoded only when its size matches', () => {
   assert.deepEqual([...normalizeSettings({ mask: { w: 3, h: 2, data } }, 5).mask.data], [200, 200, 200, 200, 200, 200]);
   assert.equal(normalizeSettings({ mask: { w: 4, h: 2, data } }, 5).mask, null);
   assert.equal(normalizeSettings({ mask: { w: 3, h: 2, data: '!!' } }, 5).mask, null);
+});
+
+// ---- sound ----
+
+test('a sound file with the same name joins the frame', () => {
+  const g = groupFiles([f('cici.jpg', 'image/jpeg'), f('cici.mp4', 'video/mp4'), f('Cici.m4a', 'audio/mp4'), f('harita.jpg', 'image/jpeg'), f('harita.mp3', '')]);
+  assert.equal(g[0].aud.name, 'Cici.m4a');
+  assert.equal(g[0].vid.name, 'cici.mp4');
+  assert.equal(g[1].aud.name, 'harita.mp3');
+});
+
+test('a sound file without its picture is left out', () => {
+  assert.deepEqual(groupFiles([f('cici.m4a', 'audio/mp4')]), []);
+});
+
+test('a pack link may carry a sound for a frame', () => {
+  const m = { frames: [{ name: 'cici', image: 'https://a/b.jpg', clip: 'https://a/b.mp4', audio: 'https://a/b.m4a' }] };
+  assert.deepEqual(parseHash('#p=' + b64(m)), m);
+});
+
+test('a link whose sound is not a plain https address gives nothing', () => {
+  assert.equal(parseHash('#p=' + b64({ frames: [{ name: 'a', image: 'https://a/b.jpg', audio: 'data:audio/mp4;base64,AAAA' }] })), null);
+});
+
+test('a frame can pick its voice; anything else is a string', () => {
+  assert.equal(normalizeSettings({ voice: 'bell' }, 4).voice, 'bell');
+  assert.equal(normalizeSettings({ voice: 'wood' }, 4).voice, 'wood');
+  assert.equal(normalizeSettings({ voice: 'kazoo' }, 4).voice, 'string');
+});
+
+test('an old settings file with its own scale still loads', () => {
+  const s = normalizeSettings({ popAt: 2, scale: [261.63, 293.66] }, 5);
+  assert.equal(s.popAt, 2);
+  assert.equal(s.scale, undefined);
 });

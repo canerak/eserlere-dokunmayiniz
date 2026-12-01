@@ -6,11 +6,12 @@ Early test. It runs entirely in the browser. The camera image never leaves the d
 
 ## How it works
 
-- Every frame on the wall has a small pack: a straight-on photo of the picture (`name.jpg`) and, optionally, a short clip that starts on the same picture (`name.mp4`) and timing and hotspot settings (`name.json`).
+- Every frame on the wall has a small pack: a straight-on photo of the picture (`name.jpg`) and, optionally, a short clip that starts on the same picture (`name.mp4`), the clip's sound (`name.m4a`) and timing and hotspot settings (`name.json`).
 - A picture without a clip still plays: a finger stirs ripples in it and it sounds notes. The ripples are made from the camera's own image of the picture, so nothing changes on screen until you reach for it.
 - When the camera starts, the page finds each frame in the image by its own picture, so the camera can stand anywhere and the light can change.
 - The clip is warped onto the frame in perspective, matched to the room's light, and your hand and body stay in front of it.
-- The screen shows a mirror; the recording is saved the right way round.
+- Sound: while your finger pulls a clip, the clip's own sound is dragged along with it, forwards or backwards; touching plays it out. A clip without sound gets a stretched tone and a pop instead. Moving across a picture plays notes, and every frame plays from the same scale, so the whole wall is one instrument.
+- The screen shows a mirror; the recording is saved the right way round, with the sound.
 
 ## Pack settings (`name.json`)
 
@@ -19,11 +20,11 @@ Early test. It runs entirely in the browser. The camera image never leaves the d
   "hotspot": { "x": 0.30, "y": 0.46, "r0": 0.11, "r1": 0.19, "reach": 0.55 },
   "inflateEnd": 1.9,
   "popAt": 1.96,
-  "scale": [261.63, 293.66, 329.63, 392.0, 440.0]
+  "voice": "string"
 }
 ```
 
-`x`, `y` are the hotspot's place on the picture (0 to 1). Within `reach`, the clip follows your finger up to `inflateEnd` seconds; touching the hotspot (radius growing from `r0` to `r1`) plays the clip from `popAt` to the end. `scale` sets the notes a frame plays.
+`x`, `y` are the hotspot's place on the picture (0 to 1). Within `reach`, the clip follows your finger up to `inflateEnd` seconds; touching the hotspot (radius growing from `r0` to `r1`) plays the clip from `popAt` to the end. `voice` is the instrument the picture's notes are played on: `string`, `bell` or `wood`.
 
 Artworks and clips are not part of this repository; each person brings their own.
 
@@ -41,7 +42,7 @@ Artworks and clips are not part of this repository; each person brings their own
 python3 tools/make_pack.py --photo cici.jpg --clip raw.mp4 --name cici --out pack/ --settings cici.json
 ```
 
-The tool lines the clip up with the photo, matches its colours, cuts it where it comes back to the picture, marks the part that actually moves (only that part is drawn over the wall) and encodes it so a finger can drag it back and forth. The touch point can also be given as `--hotspot x,y,r0,r1`. It needs Python with `opencv-python` and `numpy`, and `ffmpeg`.
+The tool lines the clip up with the photo, matches its colours, cuts it where it comes back to the picture, marks the part that actually moves (only that part is drawn over the wall) and encodes it so a finger can drag it back and forth. If the clip has sound, it is cut and faded the same way and saved beside it as `cici.m4a`. The touch point can also be given as `--hotspot x,y,r0,r1`. It needs Python with `opencv-python` and `numpy`, and `ffmpeg`.
 
 ## Development
 
