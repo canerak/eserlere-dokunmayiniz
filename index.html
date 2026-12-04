@@ -32,8 +32,9 @@
   #bar button { padding: 10px 12px; font-size: 14px; background: rgba(20,20,20,.75); }
   #bar button.on { background: #e8e2d4; color: #111; }
   #rec.live { background: #c0392b; border-color: #c0392b; color: #fff; }
-  #hud { position: fixed; top: max(8px, env(safe-area-inset-top)); left: 8px; display: none; font: 12px/1.35 ui-monospace, Menlo, monospace;
-    background: rgba(0,0,0,.55); padding: 6px 8px; border-radius: 8px; white-space: pre; pointer-events: none; }
+  #hud { position: fixed; top: max(8px, env(safe-area-inset-top)); left: 8px; max-width: calc(100% - 16px); display: none;
+    font: 11px/1.35 ui-monospace, Menlo, monospace; background: rgba(0,0,0,.45); padding: 4px 7px; border-radius: 7px;
+    white-space: pre; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
   #benchBox { position: fixed; inset: 0; display: none; flex-direction: column; gap: 14px; align-items: center; justify-content: center; background: rgba(0,0,0,.82); padding: 16px; }
   #benchOut { margin: 0; font: 13px/1.5 ui-monospace, Menlo, monospace; white-space: pre; max-width: 100%; overflow: auto; -webkit-user-select: text; user-select: text; }
   #scanBox { position: fixed; left: 0; right: 0; bottom: 0; display: none; flex-direction: column; gap: 10px; align-items: center;
@@ -47,8 +48,8 @@
 
 <div id="setup">
   <h1>Eserlere Dokunmayınız!</h1>
-  <p>Deneme sürümü. Duvarındaki resmin düz fotoğrafını, varsa klibini ve ayar dosyasını seç. Aynı adı taşıyan dosyalar bir çerçeve olur: <code>cici.jpg</code>, <code>cici.mp4</code>, <code>cici.m4a</code>, <code>cici.json</code>. Klibi olmayan resim de çalışır: dokununca dalgalanır ve ses verir.</p>
-  <label class="btn">Paket dosyalarını seç<input id="files" type="file" multiple accept="image/*,video/*,audio/*,.json,application/json" hidden></label>
+  <p>Deneme sürümü. Duvarındaki resmin düz fotoğrafını, varsa klibini ve ayar dosyasını seç. Aynı adı taşıyan dosyalar bir çerçeve olur: <code>cici.jpg</code>, <code>cici.mp4</code>, <code>cici.m4a</code>, <code>cici.json</code>. Hepsini tek bir <code>.zip</code> olarak da seçebilirsin. Klibi olmayan resim de çalışır: dokununca dalgalanır ve ses verir.</p>
+  <label class="btn">Paket dosyalarını seç<input id="files" type="file" multiple hidden></label>
   <p style="font-size:13px">Elinde yalnız duvardaki resmin fotoğrafı mı var? <a href="editor.html" style="color:#e8e2d4">Çerçeve hazırla</a> sayfası köşeleri düzeltip dokunma noktasını ayarlar.</p>
   <ul id="packs"></ul>
   <div class="row">
@@ -77,6 +78,7 @@
   <button id="flip">Kamera</button>
   <button id="mask" class="on">Maske</button>
   <button id="fark" class="on">Fark</button>
+  <button id="info">Bilgi</button>
   <button id="bench">Ölç</button>
 </div>
 <div id="scanBox">

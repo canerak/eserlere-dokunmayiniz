@@ -3,6 +3,7 @@
 import * as Hm from './homography.js';
 import { fitGainOffset } from './light.js';
 import { groupFiles, parseHash, normalizeSettings } from './pack.js';
+import { expandZips, isZip } from './unzip.js';
 import { createState, step, stepStill } from './interaction.js';
 import { createScrub, scrubStep, createTension, tensionStep } from './sound.js';
 import { createAudio } from './audio.js';
@@ -31,7 +32,7 @@ addEventListener('unhandledrejection', (e) => status('Hata: ' + ((e.reason && e.
 
 const S = {
   facing: 'user', res: 720, frames: [], hands: [], W: 0, H: 0, looks: 0, lookSince: 0, shots: [], shotClock: 0,
-  showSkel: true, useSeg: true, useMotionMask: true,
+  showSkel: true, useSeg: true, useMotionMask: true, showHud: false, hudFull: false,
   force: { hand: true, seg: null },                 // "Ölç" overrides; seg null = decide by what is on screen
   t: { hand: 0, seg: 0, find: 0, light: 0, fps: 0, loop: 0 },
   ready: { models: false, cv: false, pack: false },
@@ -72,7 +73,12 @@ Promise.all([loadModels(), loadOpenCV()]).then(updateSetup).catch((e) => status(
 
 // ---------- packs ----------
 $('files').addEventListener('change', async (e) => {
-  const groups = groupFiles([...e.target.files]);
+  let picked = [...e.target.files];
+  if (picked.some(isZip)) {
+    status('Zip açılıyor…');
+    try { picked = await expandZips(picked); } catch (err) { status('Zip açılamadı: ' + err.message); return; }
+  }
+  const groups = groupFiles(picked);
   for (const g of groups) {
     if (!g.json) continue;
     try { g.cfg = JSON.parse(await g.json.text()); } catch { status(g.json.name + ' okunamadı'); }
@@ -654,7 +660,12 @@ function loop(now) {
   if (now - lastHud > 500) {
     S.t.fps = hudStats.frames / ((performance.now() - hudStats.since) / 1000); S.t.loop = hudStats.loop / (hudStats.loops || 1);
     hudStats = fresh(); lastHud = now;
-    $('hud').textContent = `${S.W}x${S.H}  işlenen ${S.t.fps.toFixed(0)} kare/sn  döngü ${S.t.loop.toFixed(0)} ms\n`
+    // one short line on the phone's small screen; a tap on it shows everything
+    const found = S.frames.filter((f) => f.found), missing = S.frames.filter((f) => !f.found).map((f) => f.name);
+    $('hud').textContent = !S.hudFull
+      ? `${S.t.fps.toFixed(0)} kare/sn · el ${S.hands.length} · ${found.length}/${S.frames.length} çerçeve`
+        + (missing.length ? ` · ${wait === null ? 'yok' : 'aranıyor'}: ${missing.join(', ')}` : '') + (recorder ? ' · ● kayıt' : '')
+      : `${S.W}x${S.H}  işlenen ${S.t.fps.toFixed(0)} kare/sn  döngü ${S.t.loop.toFixed(0)} ms\n`
       + `el ${S.t.hand.toFixed(0)} ms (${S.handDelegate})  maske ${S.useSeg ? S.t.seg.toFixed(0) + ' ms' : 'kapalı'}  ışık ${S.t.light.toFixed(0)} ms\n`
       + `bulma ${S.t.find.toFixed(0)} ms  eller ${S.hands.length}${recorder ? '  ● kayıt' : ''}\n`
       + S.frames.map((f) => `${f.name}: ${f.found ? 'bulundu (' + (f.via === 'resim' ? f.inliers : f.via) + ')' : wait === null ? 'bulunamadı, Yeniden bul' : 'aranıyor'}  ${f.st.mode} ${f.st.t.toFixed(2)}`).join('\n');
@@ -723,7 +734,7 @@ $('scanDone').onclick = async () => {
   frameMap = null;
   await Promise.all(S.frames.map((fr) => A.load(fr)));
   S.scan = null;
-  $('scanBox').style.display = 'none'; $('bar').style.display = 'flex'; $('hud').style.display = 'block';
+  $('scanBox').style.display = 'none'; $('bar').style.display = 'flex'; $('hud').style.display = S.showHud ? 'block' : 'none';
 };
 $('scan').onclick = async () => {
   $('scan').disabled = true; $('start').disabled = true; status('Kamera açılıyor…');
@@ -749,11 +760,14 @@ $('start').onclick = async () => {
     for (const fr of S.frames) { if (!fr.video) continue; try { await fr.video.play(); fr.video.pause(); fr.video.currentTime = 0; } catch (e) { log('clip unlock', e); } }
     await startCamera();
   } catch (e) { status('Kamera açılamadı: ' + e.message); $('start').disabled = false; return; }
-  $('setup').style.display = 'none'; $('bar').style.display = 'flex'; $('hud').style.display = 'block';
+  $('setup').style.display = 'none'; $('bar').style.display = 'flex'; $('hud').style.display = S.showHud ? 'block' : 'none';
   requestAnimationFrame(loop);
 };
 const toggle = (id, key) => { $(id).onclick = () => { S[key] = !S[key]; $(id).classList.toggle('on', S[key]); }; };
 toggle('skel', 'showSkel'); toggle('mask', 'useSeg'); toggle('fark', 'useMotionMask');
 $('rec').onclick = toggleRecording;
+// the measurements are for finding what is wrong: hidden unless asked for, one short line, a tap shows everything
+$('hud').onclick = () => { S.hudFull = !S.hudFull; lastHud = 0; };
+$('info').onclick = () => { S.showHud = !S.showHud; $('info').classList.toggle('on', S.showHud); $('hud').style.display = S.showHud ? 'block' : 'none'; lastHud = 0; };
 $('refind').onclick = () => { S.frames.forEach((f) => { f.st = createState(); }); restartSearch(); };
 $('flip').onclick = async () => { S.facing = S.facing === 'user' ? 'environment' : 'user'; await startCamera(); };
