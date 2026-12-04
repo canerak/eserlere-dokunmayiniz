@@ -91,7 +91,8 @@ export function pickFrames(cands) {
   }
   return groups.map((g) => {
     const best = Math.max(...g.map((c) => c.support));
-    return g.filter((c) => c.support >= best - 0.03).reduce((a, b) => (b.area < a.area ? b : a));
+    const strong = g.filter((c) => c.support >= best - 0.03);
+    return strong.reduce((a, b) => (b.area < a.area ? b : a), strong[0]);
   });
 }
 
