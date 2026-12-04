@@ -129,6 +129,16 @@ test('a clip that reaches past its picture keeps how far, per side', () => {
   assert.deepEqual(normalizeSettings({ spill: { left: 9, right: -1, top: 'a' } }, 4).spill, { left: 3, top: 0, right: 0, bottom: 0 }, 'limited to 3 picture sizes, never negative');
 });
 
+test('a clip that reaches past its picture may carry its matte below it in the video', () => {
+  const m = { clip: 0.66, top: 0.67, height: 0.33 };
+  assert.deepEqual(normalizeSettings({ spill: { bottom: 1 }, matte: m }, 4).matte, m);
+  assert.equal(normalizeSettings({ spill: { bottom: 1 } }, 4).matte, null, 'an older pack has none');
+  assert.equal(normalizeSettings({ matte: m }, 4).matte, null, 'only a clip that reaches past its picture uses one');
+  assert.equal(normalizeSettings({ spill: { bottom: 1 }, matte: { clip: 0.7, top: 0.6, height: 0.3 } }, 4).matte, null, 'the matte cannot start inside the picture');
+  assert.equal(normalizeSettings({ spill: { bottom: 1 }, matte: { clip: 0.66, top: 0.67, height: 0.6 } }, 4).matte, null, 'nor run past the video');
+  assert.equal(normalizeSettings({ spill: { bottom: 1 }, matte: { clip: '0.66', top: 0.67, height: 0.33 } }, 4).matte, null);
+});
+
 test('a clip that stays inside its picture has no spill', () => {
   assert.equal(normalizeSettings({}, 4).spill, null);
   assert.equal(normalizeSettings({ spill: { left: 0, top: 0 } }, 4).spill, null);

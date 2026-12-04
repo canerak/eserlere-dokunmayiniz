@@ -72,6 +72,18 @@ function decodeSpill(sp) {
   return SIDES.some((k) => out[k] > 0) ? out : null;
 }
 
+/**
+ * Where a clip that reaches past its picture keeps its matte (what it puts on the wall, frame by frame): below the picture
+ * in the same video. clip, top, height are shares of the video's height: the picture fills 0..clip, the matte top..top+height.
+ */
+function decodeMatte(m) {
+  if (!m || typeof m !== 'object') return null;
+  const clip = num(m.clip), top = num(m.top), height = num(m.height);
+  if (clip === null || top === null || height === null) return null;
+  if (!(clip > 0.2 && clip <= top && top < 1 && height > 0.05 && top + height <= 1.0001)) return null;
+  return { clip, top, height: top + height > 1 ? 1 - top : height };
+}
+
 /** Turn whatever a settings file holds into values the app can rely on, fitted to the clip's length. */
 export function normalizeSettings(cfg, duration) {
   const c = cfg && typeof cfg === 'object' ? cfg : {};
@@ -87,5 +99,6 @@ export function normalizeSettings(cfg, duration) {
   const voice = VOICES.includes(c.voice) ? c.voice : 'string';
   // hits: how many pixel shots the frame fires at the other frames on the wall when it is touched
   const hits = Math.round(clamp(num(c.hits) ?? 0, 0, 12));
-  return { hs, inflateEnd, popAt, voice, mask: decodeMask(c.mask), spill: decodeSpill(c.spill), hits };
+  const spill = decodeSpill(c.spill);
+  return { hs, inflateEnd, popAt, voice, mask: decodeMask(c.mask), spill, matte: spill ? decodeMatte(c.matte) : null, hits };
 }

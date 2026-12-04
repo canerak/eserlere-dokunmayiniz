@@ -76,7 +76,8 @@ let r = await diffFromPicture();
 check('the shape is guessed from the corners', Math.abs(r.w / r.h - wall.w / wall.h) < 0.01, `${r.w}x${r.h}`);
 await page.fill('#size', `${wall.w}x${wall.h}`);
 r = await diffFromPicture();
-check('a typed size sets the shape exactly', r.w === 768 && r.h === 1024, `${r.w}x${r.h}`);
+const typed = wall.w >= wall.h ? [1024, Math.round(1024 * wall.h / wall.w)] : [Math.round(1024 * wall.w / wall.h), 1024];
+check('a typed size sets the shape exactly', r.w === typed[0] && r.h === typed[1], `${r.w}x${r.h}, typed ${wall.w}x${wall.h}`);
 check('the flat picture matches the original', r.diff < 8, `mean difference ${r.diff.toFixed(2)}`);
 
 await page.click('#turn');
