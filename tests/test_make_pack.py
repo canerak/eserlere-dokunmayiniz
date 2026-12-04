@@ -238,7 +238,7 @@ class WideClip(unittest.TestCase):
         return subprocess.run([sys.executable, TOOL, '--photo', j('photo.jpg'), '--clip', j('raw.mp4'), '--name', 'test', '--out', j('pack'),
                                '--settings', j('photo.json'), *extra], capture_output=True, text=True)
 
-    def test_a_clip_that_reaches_onto_the_wall_keeps_its_reach_and_needs_no_mask(self):
+    def test_a_clip_that_reaches_onto_the_wall_keeps_its_reach_and_carries_a_matte_not_a_mask(self):
         out = self.run_wide('--start', os.path.join(self.folder, 'photo.start.jpg'))
         self.assertEqual(out.returncode, 0, out.stderr)
         base = os.path.join(self.folder, 'pack', 'test')
@@ -250,8 +250,88 @@ class WideClip(unittest.TestCase):
         self.assertAlmostEqual(settings['popAt'], 2.0, delta=0.15)
         w, h = size_of(base + '.mp4')
         self.assertEqual(w, 864, 'the picture keeps its usual share of the clip, so the whole is wider')
-        self.assertAlmostEqual(w / h, 576 / 768, delta=0.01)
+        m = settings['matte']
+        self.assertAlmostEqual(w / (h * m['clip']), 576 / 768, delta=0.01, msg='the clip fills the top of the video')
+        self.assertAlmostEqual(m['height'] / m['clip'], 0.5, delta=0.01, msg='its matte is half as tall, below it')
+        self.assertGreater(m['top'], m['clip'])
         self.assertEqual(cv2.imread(base + '.jpg').shape[:2], (1024, 768), 'the pack picture is the picture alone')
+
+    def matte_at(self, base, second):
+        with open(base + '.json') as f:
+            m = json.load(f)['matte']
+        cap = cv2.VideoCapture(base + '.mp4')
+        cap.set(cv2.CAP_PROP_POS_FRAMES, int(second * FPS))
+        ok, frame = cap.read()
+        self.assertTrue(ok)
+        H, W = frame.shape[:2]
+        top, mh = int(round(H * m['top'])), int(round(H * m['height']))
+        return cv2.resize(frame[top:top + mh, :, 0], (W, int(round(H * m['clip'])))).astype(np.float32) / 255
+
+    def test_the_matte_holds_the_whole_picture_and_on_the_wall_only_what_the_clip_puts_there(self):
+        out = self.run_wide('--start', os.path.join(self.folder, 'photo.start.jpg'))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        base = os.path.join(self.folder, 'pack', 'test')
+        rest, falling = self.matte_at(base, 0.2), self.matte_at(base, 1.6)
+        h, w = rest.shape
+        # the picture: the right two thirds of the width, the top two thirds of the height
+        self.assertGreater(rest[int(h * 0.1):int(h * 0.6), int(w * 0.4):int(w * 0.95)].min(), 0.9, 'the picture is drawn whole')
+        self.assertLess(rest[:, :int(w * 0.3)].max(), 0.1, 'the wall at rest is left alone')
+        self.assertLess(rest[int(h * 0.72):, :].max(), 0.1)
+        # the ball, half a picture height below its start, is over the wall below the picture at 1.6 s
+        ball_y = int((0.5 * 1024 + 1.6 * 0.45 * 1024) / 1536 * h)
+        ball_x = int((384 + 0.7 * 768) / 1152 * w)
+        self.assertGreater(falling[ball_y, ball_x], 0.9, 'the ball on the wall is drawn')
+        self.assertLess(falling[:, :int(w * 0.3)].max(), 0.1, 'the wall it does not reach stays real')
+        # no band of the clip's own wall around the ball: the matte ends within a few pixels of the ball's own edge
+        cap = cv2.VideoCapture(base + '.mp4')
+        cap.set(cv2.CAP_PROP_POS_FRAMES, int(1.6 * FPS))
+        frame = cap.read()[1][:h]
+        ball = (frame[..., 2] > 150) & (frame[..., 0] < 110)
+        ball[:int(h * 0.7)] = False
+        lit = falling > 0.35
+        lit[:int(h * 0.7)] = False
+        rows, cols = np.nonzero(ball)
+        lrows, lcols = np.nonzero(lit)
+        for got, want in ((lrows.min(), rows.min()), (lcols.min(), cols.min())):
+            self.assertGreater(got, want - 6)
+        for got, want in ((lrows.max(), rows.max()), (lcols.max(), cols.max())):
+            self.assertLess(got, want + 6)
+
+    def test_an_older_pack_gets_a_matte_and_keeps_its_frames(self):
+        out = self.run_wide('--start', os.path.join(self.folder, 'photo.start.jpg'))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        base = os.path.join(self.folder, 'pack', 'test')
+        with open(base + '.json') as f:
+            settings = json.load(f)
+        # take the matte off, as a pack from before mattes would be
+        cap = cv2.VideoCapture(base + '.mp4')
+        frames = []
+        while True:
+            ok, fr = cap.read()
+            if not ok:
+                break
+            frames.append(fr[:int(round(fr.shape[0] * settings['matte']['clip']))])
+        make_pack.encode(frames, FPS, base + '.mp4', frames[0].shape[1])
+        del settings['matte']
+        with open(base + '.json', 'w') as f:
+            json.dump(settings, f)
+        out = subprocess.run([sys.executable, TOOL, '--add-matte', base + '.mp4'], capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        with open(base + '.json') as f:
+            again = json.load(f)
+        self.assertIn('matte', again)
+        self.assertEqual({k: v for k, v in again.items() if k != 'matte'}, settings, 'nothing else in the settings changes')
+        w, h = size_of(base + '.mp4')
+        self.assertEqual((w, int(round(h * again['matte']['clip']))), (frames[0].shape[1], frames[0].shape[0]), 'the frames keep their size')
+        self.assertGreater(self.matte_at(base, 1.6).max(), 0.9)
+
+    def test_a_pack_inside_its_picture_needs_no_matte(self):
+        folder = self.folder
+        with open(os.path.join(folder, 'inside.json'), 'w') as f:
+            json.dump({'popAt': 1}, f)
+        out = subprocess.run([sys.executable, TOOL, '--add-matte', os.path.join(folder, 'inside.mp4')], capture_output=True, text=True)
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn('no matte', out.stderr)
 
     def test_a_reach_without_its_start_frame_stops_with_a_message(self):
         out = self.run_wide()

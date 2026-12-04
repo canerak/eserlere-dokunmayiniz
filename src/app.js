@@ -177,12 +177,15 @@ precision highp float; in vec2 vUV; out vec4 o; uniform sampler2D uCam;
 void main(){ o = vec4(texture(uCam, vec2(vUV.x, 1.0 - vUV.y)).rgb, 1.0); }`;
 // The clip is drawn only where it differs from the picture (uMask), in the room's light (uGain, uOff),
 // and never over a real person or the hand (uSeg, uHand).
-// A clip may reach past its picture onto the wall (uSpill: left, top, right, bottom, in picture sizes). Such a clip is
-// drawn only where it differs, right now, from its own first frame (uRest), so the real wall shows everywhere else.
+// A clip may reach past its picture onto the wall (uSpill: left, top, right, bottom, in picture sizes). Such a clip carries
+// its matte below the picture in the same video (uMatte: the picture's share of the height, the matte's top and height):
+// the whole picture is drawn, and on the wall only what the clip puts there, so the real wall shows everywhere else.
+// An older pack without a matte is drawn only where it differs, right now, from its own first frame (uRest).
 const FS_CLIP = `#version 300 es
 precision highp float; in vec2 vUV; out vec4 o;
 uniform sampler2D uClip, uSeg, uHand, uMask, uCam, uRest; uniform mat3 uHinv, uH; uniform vec2 uSize; uniform vec3 uGain, uOff;
 uniform float uAlpha, uUseSeg, uUseMask, uAspect, uStill, uDiff; uniform vec4 uRipple, uSpill;   // ripple: centre xy, strength, phase
+uniform vec3 uMatte;
 float covered(vec2 t){ return max(uUseSeg * texture(uSeg, t).r, texture(uHand, t).r); }
 vec2 toClip(vec2 f){ return vec2((f.x + uSpill.x) / (1.0 + uSpill.x + uSpill.z), (f.y + uSpill.y) / (1.0 + uSpill.y + uSpill.w)); }
 void main(){
@@ -195,7 +198,7 @@ void main(){
   vec2 d = vec2(f.x - uRipple.x, (f.y - uRipple.y) * uAspect); float r = length(d);
   float wave = uRipple.z * sin(r * 34.0 - uRipple.w) * exp(-r * 2.4) * smoothstep(0.0, 0.04, r);
   vec2 g = f + vec2(d.x, d.y / uAspect) / max(r, 0.0001) * wave * 0.04, gc = toClip(g);
-  vec3 c0 = clamp(texture(uClip, gc).rgb * uGain + uOff, 0.0, 1.0);
+  vec3 c0 = clamp(texture(uClip, vec2(gc.x, gc.y * uMatte.x)).rgb * uGain + uOff, 0.0, 1.0);
   if (uStill > 0.5) {
     // a picture without a clip ripples in the camera's own pixels, so at rest nothing changes on screen;
     // the stored photo only fills in where the rippled pixel would come from behind a hand or a person
@@ -205,7 +208,8 @@ void main(){
   c0 = clamp(c0 + wave * 0.1, 0.0, 1.0);
   float occ = covered(t);
   float motion = mix(1.0, texture(uMask, f).r, uUseMask);
-  if (uDiff > 0.5) {
+  if (uMatte.z > 0.0) motion = mix(1.0, texture(uClip, vec2(c.x, uMatte.y + c.y * uMatte.z)).r, uDiff);
+  else if (uDiff > 0.5) {
     // compared a little blurred, so the grain of the video does not count as movement
     vec3 k = abs(texture(uClip, gc, 2.0).rgb - texture(uRest, gc, 2.0).rgb);
     motion = smoothstep(0.045, 0.11, max(k.r, max(k.g, k.b)));
@@ -251,7 +255,7 @@ function program(fs) {
   gl.bindAttribLocation(p, 0, 'p'); gl.linkProgram(p);
   if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
   const u = {};
-  for (const n of ['uCam', 'uClip', 'uSeg', 'uHand', 'uMask', 'uHinv', 'uSize', 'uGain', 'uOff', 'uAlpha', 'uUseSeg', 'uUseMask', 'uAspect', 'uRipple', 'uH', 'uStill', 'uRest', 'uSpill', 'uDiff', 'uBlast', 'uBolt', 'uBlock']) u[n] = gl.getUniformLocation(p, n);
+  for (const n of ['uCam', 'uClip', 'uSeg', 'uHand', 'uMask', 'uHinv', 'uSize', 'uGain', 'uOff', 'uAlpha', 'uUseSeg', 'uUseMask', 'uAspect', 'uRipple', 'uH', 'uStill', 'uRest', 'uSpill', 'uDiff', 'uBlast', 'uBolt', 'uBlock', 'uMatte']) u[n] = gl.getUniformLocation(p, n);
   return { p, u };
 }
 const P_CAM = program(FS_CAM), P_CLIP = program(FS_CLIP), P_HIT = program(FS_HIT);
@@ -451,13 +455,15 @@ function render() {
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, cam);
   gl.uniform1i(P_CAM.u.uCam, 0); gl.drawArrays(gl.TRIANGLES, 0, 3);
   // a clip is drawn only once one of its frames has reached the GPU: while it is still seeking there is nothing to show
-  for (const fr of S.frames) if (!fr.hasFrame || (fr.video && fr.cfg.spill && !fr.restTex)) uploadClip(fr);
-  // a clip that reaches onto the wall waits for its first frame to be kept, which tells its movement from the wall
+  for (const fr of S.frames) if (!fr.hasFrame || needsRest(fr)) uploadClip(fr);
+  // an older clip that reaches onto the wall waits for its first frame to be kept, which tells its movement from the wall
   // (a picture without a clip ripples inside itself, whatever its settings say about reaching past it)
-  const active = S.frames.filter((f) => f.found && f.hasFrame && f.st.alpha > 0.01 && (!f.video || !f.cfg.spill || f.restTex));
+  const active = S.frames.filter((f) => f.found && f.hasFrame && f.st.alpha > 0.01 && !needsRest(f));
   if (active.length) drawClips(active);
   drawHits();
 }
+// a clip that reaches onto the wall without a matte of its own tells what it adds there by its first frame
+const needsRest = (fr) => !!(fr.video && fr.cfg.spill && !fr.cfg.matte && !fr.restTex);
 function drawClips(active) {
   gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, T_HAND);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, handCv);
@@ -478,6 +484,8 @@ function drawClips(active) {
     const sp = fr.video ? fr.cfg.spill : null;
     gl.uniform4f(u.uSpill, sp ? sp.left : 0, sp ? sp.top : 0, sp ? sp.right : 0, sp ? sp.bottom : 0);
     gl.uniform1f(u.uDiff, sp && S.useMotionMask ? 1 : 0);
+    const mt = fr.video && sp ? fr.cfg.matte : null;
+    gl.uniform3f(u.uMatte, mt ? mt.clip : 1, mt ? mt.top : 0, mt ? mt.height : 0);
     gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D, fr.restTex || T_WHITE);
     const h = fr.Hinv;
     gl.uniformMatrix3fv(u.uHinv, false, [h[0], h[3], h[6], h[1], h[4], h[7], h[2], h[5], h[8]]);
@@ -512,7 +520,7 @@ function uploadClip(fr) {
   gl.generateMipmap(gl.TEXTURE_2D); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);   // no grain when drawn small
   fr.hasFrame = true;
   // a clip that reaches onto the wall keeps its first frame, the picture and wall at rest, to tell what moves
-  if (fr.video && fr.cfg.spill && !fr.restTex && !fr.video.seeking && fr.video.currentTime < 0.001) {
+  if (needsRest(fr) && !fr.video.seeking && fr.video.currentTime < 0.001) {
     fr.restTex = texture();
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, fr.video);
     gl.generateMipmap(gl.TEXTURE_2D); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);

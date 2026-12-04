@@ -12,7 +12,7 @@ Early test. It runs entirely in the browser. The camera image never leaves the d
 - A frame its picture cannot be found by, such as one on a side wall seen steeply or one behind reflecting glass, is placed on an outline traced on the wall instead: the outline that looks most like its picture, judged by tones and edges rather than colour, and only when no other outline or picture comes close.
 - The search looks often at first, then less often, and stops after a minute; "Yeniden bul" starts it again.
 - The clip is warped onto the frame in perspective, matched to the room's light, and your hand and body stay in front of it.
-- A clip may reach past its frame onto the wall: hair swinging out, water running down, a figure stepping beside its frame. Only what moves is drawn there; the real wall shows everywhere else.
+- A clip may reach past its frame onto the wall: hair swinging out, water running down, a figure stepping beside its frame. On the wall only what the clip puts there is drawn, figure by figure and frame by frame; the real wall shows everywhere else.
 - A frame can fire pixel shots at the others when it is touched: where a shot lands, that spot of the other picture breaks into blocks for a moment and comes back together, with a note in that frame's voice.
 - Sound: while your finger pulls a clip, the clip's own sound is dragged along with it, forwards or backwards; touching plays it out. A clip without sound gets a stretched tone and a pop instead. Moving across a picture plays notes, and every frame plays from the same scale, so the whole wall is one instrument.
 - No pack at hand? "Paketsiz dene" scans the wall for frames and uses the camera's own view of each as its picture, so any wall works with no preparation. The scan is not always right; a tap on an outline steps to the next one around it, or lets it go.
@@ -33,7 +33,7 @@ Early test. It runs entirely in the browser. The camera image never leaves the d
 
 `x`, `y` are the hotspot's place on the picture (0 to 1). Within `reach`, the clip follows your finger up to `inflateEnd` seconds; touching the hotspot (radius growing from `r0` to `r1`) plays the clip from `popAt` to the end. `voice` is the instrument the picture's notes are played on: `string`, `bell` or `wood`.
 
-`spill` (optional) says how far the clip reaches past the picture on each side, in picture widths (`left`, `right`) and heights (`top`, `bottom`); here one picture height below it. `hits` (optional) is how many pixel shots the frame fires at the other frames when it is touched.
+`spill` (optional) says how far the clip reaches past the picture on each side, in picture widths (`left`, `right`) and heights (`top`, `bottom`); here one picture height below it. For such a clip the pack tool adds `matte`: where the clip keeps, below the picture in its video, what it puts on the wall in each frame. `hits` (optional) is how many pixel shots the frame fires at the other frames when it is touched.
 
 Artworks and clips are not part of this repository; each person brings their own.
 
@@ -58,6 +58,12 @@ python3 tools/make_pack.py --photo cici.jpg --start cici.start.jpg --clip raw.mp
 ```
 
 The start frame can be picked along with the pack; the app leaves it out.
+
+For such a clip the tool also works out, frame by frame, what the clip puts on the wall, and stores it below the picture in the same video (the settings file says where: `matte`). The app draws the whole picture and, on the wall, only that: a figure whole and sharp, a shadow it casts only as dark as it makes the wall, and nothing of the clip's own wall around it. A pack made before this can be given its matte without being made again:
+
+```
+python3 tools/make_pack.py --add-matte pack/cici.mp4
+```
 
 The tool lines the clip up with the photo, matches its colours, cuts it where it comes back to the picture, marks the part that actually moves (only that part is drawn over the wall) and encodes it so a finger can drag it back and forth. If the clip has sound, it is cut and faded the same way and saved beside it as `cici.m4a`. The touch point can also be given as `--hotspot x,y,r0,r1`. It needs Python with `opencv-python` and `numpy`, and `ffmpeg`.
 
