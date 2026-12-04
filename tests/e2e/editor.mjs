@@ -94,14 +94,14 @@ await page.$eval('#r0', (el) => { el.value = '0.11'; el.dispatchEvent(new Event(
 await page.$eval('#r1', (el) => { el.value = '0.05'; el.dispatchEvent(new Event('input', { bubbles: true })); });
 const spot = await page.evaluate(() => window.__editor.settings().hotspot);
 check('a tap on the picture places the touch point', Math.abs(spot.x - 0.3) < 0.01 && Math.abs(spot.y - 0.46) < 0.01, JSON.stringify(spot));
-check('the circles stay in order when a slider is pulled past another', spot.r0 === 0.11 && spot.r1 >= spot.r0 && spot.reach > spot.r1, JSON.stringify(spot));
+check('the circles stay in order when a slider is pulled past another', Math.abs(spot.r0 - 0.11) < 1e-9 && spot.r1 >= spot.r0 && spot.reach > spot.r1, JSON.stringify(spot));
 check('the sliders show what will be saved', await page.evaluate(() => Number(document.getElementById('r1').value) >= 0.11 && document.getElementById('r1v').textContent === '0.11'));
 
 // the two files
 await page.fill('#name', 'Çiçi balon');
 let [dl] = await Promise.all([page.waitForEvent('download'), page.click('#saveJson')]);
 const json = JSON.parse(fs.readFileSync(await dl.path(), 'utf8'));
-check('the settings file carries the touch point under the pack name', dl.suggestedFilename() === 'cici-balon.json' && json.hotspot && json.hotspot.r0 === 0.11 && Math.abs(json.hotspot.x - 0.3) < 0.01, dl.suggestedFilename());
+check('the settings file carries the touch point under the pack name', dl.suggestedFilename() === 'cici-balon.json' && json.hotspot && Math.abs(json.hotspot.r0 - 0.11) < 1e-9 && Math.abs(json.hotspot.x - 0.3) < 0.01, dl.suggestedFilename());
 [dl] = await Promise.all([page.waitForEvent('download'), page.click('#saveJpg')]);
 const jpg = fs.readFileSync(await dl.path());
 check('the picture is saved as a JPEG under the same name', dl.suggestedFilename() === 'cici-balon.jpg' && jpg[0] === 0xff && jpg[1] === 0xd8 && jpg.length > 20000, `${dl.suggestedFilename()} ${jpg.length} bytes`);

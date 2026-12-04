@@ -278,8 +278,9 @@ def read_spill(text, saved):
     if text:
         try:
             values = [float(v) for v in text.split(',')]
-            assert len(values) == 4
-        except (ValueError, AssertionError):
+        except ValueError:
+            values = []
+        if len(values) != 4:
             sys.exit('--spill wants four numbers: left,top,right,bottom (in picture sizes, e.g. 0,0,0,1 for a picture height below)')
         spill = dict(zip(SIDES, values))
     elif isinstance(saved, dict):

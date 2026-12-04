@@ -138,7 +138,7 @@ function updateSetup() {
 const choice = (ids, key) => ids.forEach(([id, value]) => { $(id).onclick = () => { S[key] = value; ids.forEach(([other, v]) => $(other).classList.toggle('on', v === value)); }; });
 choice([['camUser', 'user'], ['camEnv', 'environment']], 'facing');
 choice([['res720', 720], ['res1080', 1080]], 'res');
-loadFromHash();
+loadFromHash().catch((e) => { log('hash', e); status('Paket bağlantısı okunamadı.'); });
 
 // ---------- sound ----------
 // made on the start tap (browsers only allow sound after one); see audio.js
