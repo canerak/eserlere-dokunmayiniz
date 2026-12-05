@@ -16,6 +16,7 @@ import { traceOutlines } from './scanner.js';
 import { flatten, outputSize, quadAspect } from './flatten.js';
 import { rasterizeQuads, filterArtworkBlobs } from './personmask.js';
 import { runBench, formatBench } from './bench.js';
+import { pickBackCamera } from './camera.js';
 
 const URLS = {
   vision: 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3/vision_bundle.mjs',
@@ -159,10 +160,21 @@ let stream = null;
 async function startCamera() {
   if (stream) stream.getTracks().forEach((t) => t.stop());
   const full = S.res === 1080;
-  stream = await navigator.mediaDevices.getUserMedia({
-    audio: false,
-    video: { facingMode: S.facing, width: { ideal: full ? 1920 : 1280 }, height: { ideal: full ? 1080 : 720 }, frameRate: { ideal: 30 } },
-  });
+  const size = { width: { ideal: full ? 1920 : 1280 }, height: { ideal: full ? 1080 : 720 }, frameRate: { ideal: 30 } };
+  const open = (which) => navigator.mediaDevices.getUserMedia({ audio: false, video: { ...which, ...size } });
+  stream = await open({ facingMode: S.facing });
+  // an iPhone Pro hands out a camera that hops between lenses; the plain back camera stays on one (see camera.js)
+  if (S.facing === 'environment') {
+    try {
+      const list = await navigator.mediaDevices.enumerateDevices(), id = pickBackCamera(list);
+      S.cameras = list.filter((d) => d.kind === 'videoinput').map((d) => d.label);
+      if (id && id !== stream.getVideoTracks()[0].getSettings().deviceId) {
+        stream.getTracks().forEach((t) => t.stop());
+        stream = await open({ deviceId: { exact: id } });
+      }
+    } catch { if (!stream.active) stream = await open({ facingMode: S.facing }); }
+  }
+  S.camLabel = stream.getVideoTracks()[0].label || '';
   cam.srcObject = stream;
   await cam.play();
   $('view').classList.toggle('mirror', S.facing === 'user');   // the screen is a mirror; the recording is not
@@ -184,10 +196,13 @@ async function holdFocus() {
       return 'kilitli' + (near !== null ? ` (${near.toFixed(2)} m)` : '');
     }
     if (caps.focusDistance) {
-      // no way to hold the focus where it is: put it at the wall, a few metres off, or where the camera has it now
+      // no way to hold the focus where it is: put it at the wall, a few metres off, or where the camera has it now.
+      // An iPhone lists only the nearest distance its lens can focus at and takes the request without acting on it,
+      // so the focus counts as held only if the camera then reports it there.
       const d = near !== null ? near : Math.min(caps.focusDistance.max || 3, Math.max(caps.focusDistance.min || 0, 3));
       await track.applyConstraints({ advanced: [{ focusDistance: d }] });
-      return `sabit ${d.toFixed(2)} m`;
+      const got = track.getSettings?.().focusDistance;
+      return typeof got === 'number' && Math.abs(got - d) < 0.05 ? `sabit ${d.toFixed(2)} m` : 'telefon uygulamadı';
     }
   } catch (e) { return 'kilitlenemedi: ' + e.message; }
   return 'telefon izin vermiyor';
@@ -697,7 +712,9 @@ function toggleRecording() {
   recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
   recorder.onstop = () => {
     S.lastBlob = new Blob(chunks, { type: recorder.mimeType || 'video/mp4' });
-    S.lastTrace = new Blob([JSON.stringify({ device: navigator.userAgent, size: [S.W, S.H], frames: S.frames.map((f) => ({ name: f.name, found: f.found, via: f.via, inliers: f.inliers, spread: f.spread, quad: f.quad && f.quad.map((p) => [Math.round(p[0]), Math.round(p[1])]) })), seconds: S.trace }, null, 1)], { type: 'application/json' });
+    const track = stream?.getVideoTracks()[0];
+    S.lastTrace = new Blob([JSON.stringify({ device: navigator.userAgent, camera: S.camLabel, cameras: S.cameras,
+      caps: track?.getCapabilities?.() ?? null, settings: track?.getSettings?.() ?? null, size: [S.W, S.H], frames: S.frames.map((f) => ({ name: f.name, found: f.found, via: f.via, inliers: f.inliers, spread: f.spread, quad: f.quad && f.quad.map((p) => [Math.round(p[0]), Math.round(p[1])]) })), seconds: S.trace }, null, 1)], { type: 'application/json' });
     S.trace = null; traceStats = null;
     recorder = null;
     $('rec').classList.remove('live'); $('rec').textContent = '● Kayıt'; $('saved').style.display = 'block'; $('savedLog').style.display = 'block';
@@ -761,7 +778,7 @@ $('bench').onclick = async () => {
       onPhase: (name) => { $('benchOut').textContent = 'Ölçülüyor: ' + name + '…'; },
     });
     S.benchRows = rows;
-    $('benchOut').textContent = formatBench(rows, info + `\nklip: ${S.benchClipInfo || 'bulunan çerçevede klip yok'} · odak ${S.focus ? S.focus.state : '-'} · ${S.focus?.light || 'ışık serbest'}`);
+    $('benchOut').textContent = formatBench(rows, info + `\nklip: ${S.benchClipInfo || 'bulunan çerçevede klip yok'} · ${S.camLabel || 'kamera'} · odak ${S.focus ? S.focus.state : '-'} · ${S.focus?.light || 'ışık serbest'}`);
   } catch (e) { $('benchOut').textContent = 'Ölçüm yarıda kaldı: ' + e.message; }
   $('benchClose').disabled = false;
 };
@@ -812,7 +829,7 @@ function loop(now) {
         + (missing.length ? ` · ${wait === null ? 'yok' : 'aranıyor'}: ${missing.join(', ')}` : '') + (recorder ? ' · ● kayıt' : '')
       : `${S.W}x${S.H}  işlenen ${S.t.fps.toFixed(0)} kare/sn  döngü ${S.t.loop.toFixed(0)} ms\n`
       + `el ${S.t.hand.toFixed(0)} ms (${S.handDelegate})  maske ${S.useSeg ? S.t.seg.toFixed(0) + ' ms' : 'kapalı'}  ışık ${S.t.light.toFixed(0)} ms\n`
-      + `odak ${S.focus ? S.focus.state : '-'} · ${S.focus?.light || 'ışık serbest'}\n`
+      + `odak ${S.focus ? S.focus.state : '-'} · ${S.focus?.light || 'ışık serbest'} · ${S.camLabel || 'kamera'}\n`
       + `bulma ${S.t.find.toFixed(0)} ms  eller ${S.hands.length}${recorder ? '  ● kayıt' : ''}\n`
       + S.frames.map((f) => `${f.name}: ${f.found ? 'bulundu (' + (f.via === 'resim' ? f.inliers : f.via) + ')' : wait === null ? 'bulunamadı, Yeniden bul' : 'aranıyor'}  ${f.st.mode} ${f.st.t.toFixed(2)}`).join('\n');
   }
