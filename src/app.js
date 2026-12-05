@@ -127,7 +127,7 @@ async function loadGroups(groups) {
       H: null, Hinv: null, quad: null, found: false, inliers: 0, finger: null, pic: null, pat: null, pending: null, looks: 0, via: null,
       gain: [1, 1, 1], off: [0, 0, 0], tex: null, maskTex: null, fresh: 1,
     });
-    if (video) watchFrames(S.frames[S.frames.length - 1]);
+    if (video) watchFrames(S.frames.at(-1));
   }
   const list = $('packs');
   list.textContent = '';
@@ -172,9 +172,9 @@ async function startCamera() {
 // A hand reaching in close to the camera pulls the focus onto itself and the wall goes soft. Once frames are found and no hand
 // has been in view for a while, the camera is focused on the wall, and the focus is held there.
 async function holdFocus() {
-  const track = stream && stream.getVideoTracks()[0];
-  const caps = track && track.getCapabilities ? track.getCapabilities() : {};
-  const now = track && track.getSettings ? track.getSettings() : {};
+  const track = stream?.getVideoTracks()[0];
+  const caps = track?.getCapabilities?.() ?? {};
+  const now = track?.getSettings?.() ?? {};
   const modes = caps.focusMode || [];
   const near = typeof now.focusDistance === 'number' ? now.focusDistance : null;
   try {
@@ -192,17 +192,17 @@ async function holdFocus() {
   return 'telefon izin vermiyor';
 }
 async function freeFocus() {
-  const track = stream && stream.getVideoTracks()[0];
-  const caps = track && track.getCapabilities ? track.getCapabilities() : {};
+  const track = stream?.getVideoTracks()[0];
+  const caps = track?.getCapabilities?.() ?? {};
   if ((caps.focusMode || []).includes('continuous')) { try { await track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }); } catch { /* keep as it is */ } }
 }
 function watchFocus(now) {
   const f = S.focus;
-  if (!f || f.state !== 'serbest') return;
+  if (f?.state !== 'serbest') return;
   if (S.hands.length) { f.since = now; return; }
   if (now - f.since < 1500 || !S.frames.some((x) => x.found)) return;
   f.state = 'kilitleniyor…';
-  holdFocus().then((st) => { f.state = st; });
+  holdFocus().then((st) => { f.state = st; }, (e) => { f.state = 'kilitlenemedi: ' + e.message; });
 }
 // every frame is looked for afresh: quickly at first, then less often, and after a minute no more (see locate.js)
 function restartSearch() {
@@ -701,7 +701,7 @@ function benchClip(on) {
 }
 async function applyBenchPhase(phase) {
   if (benchRecorder) { benchRecorder.stop(); benchRecorder = null; }
-  benchClip(!!(phase && phase.clip));
+  benchClip(!!phase?.clip);
   if (!phase) { S.force = { hand: true, seg: null }; return; }
   S.force = { hand: phase.hand, seg: phase.seg };
   if (phase.rec) { benchRecorder = recorderFor(glc.captureStream(30), 12e6); benchRecorder.ondataavailable = () => {}; benchRecorder.start(1000); }
