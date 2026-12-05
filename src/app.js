@@ -33,6 +33,7 @@ addEventListener('unhandledrejection', (e) => status('Hata: ' + ((e.reason && e.
 const S = {
   facing: 'user', res: 720, frames: [], hands: [], W: 0, H: 0, looks: 0, lookSince: 0, shots: [], shotClock: 0,
   showSkel: true, useSeg: true, useMotionMask: true, showHud: false, hudFull: false,
+  tally: { seeks: 0, uploads: 0, finds: 0, findMs: 0, loopMax: 0 }, trace: null,
   force: { hand: true, seg: null },                 // "Ölç" overrides; seg null = decide by what is on screen
   t: { hand: 0, seg: 0, find: 0, light: 0, fps: 0, loop: 0 },
   ready: { models: false, cv: false, pack: false },
@@ -191,10 +192,26 @@ async function holdFocus() {
   } catch (e) { return 'kilitlenemedi: ' + e.message; }
   return 'telefon izin vermiyor';
 }
+// A hand or an arm near the lens also swings the camera's exposure and colour: the wall turns bright and yellow, then
+// white again, and the clips drawn in the room's light swing with it. Held with the focus, where the phone allows.
+async function holdLight() {
+  const track = stream?.getVideoTracks()[0];
+  const caps = track?.getCapabilities?.() ?? {}, now = track?.getSettings?.() ?? {};
+  const held = [];
+  const tryHold = async (key, extra, name) => {
+    if (!(caps[key] || []).includes('manual')) return;
+    try { await track.applyConstraints({ advanced: [{ [key]: 'manual', ...extra }] }); held.push(name); } catch { /* left to the phone */ }
+  };
+  await tryHold('exposureMode', typeof now.exposureTime === 'number' ? { exposureTime: now.exposureTime } : {}, 'pozlama');
+  await tryHold('whiteBalanceMode', typeof now.colorTemperature === 'number' ? { colorTemperature: now.colorTemperature } : {}, 'renk');
+  return held.length ? held.join('+') + ' kilitli' : 'ışık telefonda';
+}
 async function freeFocus() {
   const track = stream?.getVideoTracks()[0];
   const caps = track?.getCapabilities?.() ?? {};
-  if ((caps.focusMode || []).includes('continuous')) { try { await track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }); } catch { /* keep as it is */ } }
+  for (const key of ['focusMode', 'exposureMode', 'whiteBalanceMode']) {
+    if ((caps[key] || []).includes('continuous')) { try { await track.applyConstraints({ advanced: [{ [key]: 'continuous' }] }); } catch { /* keep as it is */ } }
+  }
 }
 function watchFocus(now) {
   const f = S.focus;
@@ -202,7 +219,8 @@ function watchFocus(now) {
   if (S.hands.length) { f.since = now; return; }
   if (now - f.since < 1500 || !S.frames.some((x) => x.found)) return;
   f.state = 'kilitleniyor…';
-  holdFocus().then((st) => { f.state = st; }, (e) => { f.state = 'kilitlenemedi: ' + e.message; });
+  holdFocus().then((st) => { f.state = st; }, (e) => { f.state = 'kilitlenemedi: ' + e.message; })
+    .then(holdLight).then((st) => { f.light = st; }, () => { f.light = 'ışık telefonda'; });
 }
 // every frame is looked for afresh: quickly at first, then less often, and after a minute no more (see locate.js)
 function restartSearch() {
@@ -386,15 +404,15 @@ function findFrames() {
   small.width = Math.round(S.W * k); small.height = Math.round(S.H * k);
   sctx.drawImage(cam, 0, 0, small.width, small.height);
   const locked = look(cv, S.frames, camPx, sctx.getImageData(0, 0, small.width, small.height));
-  for (const fr of locked) { matchLight(fr, camPx, 1, 1); log('found', fr.name, 'by', fr.via, fr.inliers); }
+  for (const fr of locked) { matchLight(fr, camPx, 1, 1); log('found', fr.name, 'by', fr.via, fr.inliers, fr.spread ? fr.spread.map((s) => s.toFixed(2)).join('x') : ''); }
   if (locked.length) frameMap = null;
-  S.t.find = performance.now() - t0;
+  S.t.find = performance.now() - t0; S.tally.finds++; S.tally.findMs += S.t.find;
 }
 
 // ---------- the room's light ----------
 function matchLight(fr, camPx, s, blend) {
   const xs = [[], [], []], ys = [[], [], []];
-  for (let k = 0; k < 2500; k++) {
+  for (let k = 0; k < 1200; k++) {
     const u = 0.04 + Math.random() * 0.92, v = 0.04 + Math.random() * 0.92, p = Hm.apply(fr.H, u, v);
     const cx = Math.round(p[0] * s), cy = Math.round(p[1] * s);
     if (cx < 0 || cy < 0 || cx >= camPx.width || cy >= camPx.height) continue;
@@ -419,7 +437,7 @@ function refreshLight() {
     return !handBoxes.some((b) => b[0] < Math.max(...xs) && b[2] > Math.min(...xs) && b[1] < Math.max(...ys) && b[3] > Math.min(...ys));
   });
   if (!free.length) return;
-  const t0 = performance.now(), s = Math.min(1, 640 / Math.max(S.W, S.H));
+  const t0 = performance.now(), s = Math.min(1, 360 / Math.max(S.W, S.H));
   lightCv.width = Math.round(S.W * s); lightCv.height = Math.round(S.H * s);
   lctx.drawImage(cam, 0, 0, lightCv.width, lightCv.height);
   const px = lctx.getImageData(0, 0, lightCv.width, lightCv.height);
@@ -494,7 +512,7 @@ function updateFrames(now, dt) {
     }
     const vid = fr.video;
     const act = step(fr.st, fr.cfg, finger, now, dt, { time: vid.currentTime, duration: vid.duration, ended: vid.ended, seeking: vid.seeking });
-    if (act.seek !== null) vid.currentTime = act.seek;
+    if (act.seek !== null) { vid.currentTime = act.seek; S.tally.seeks++; }
     if (act.play) vid.play().catch(() => {});
     if (act.pause) vid.pause();
     if (act.pop) { if (fr.sound) A.playClip(fr, act.seek ?? fr.cfg.popAt); else A.pop(); log('pop', fr.name); if (fr.cfg.hits) fire(fr, now); }
@@ -533,7 +551,7 @@ function watchFrames(fr) {
   const seen = () => { fr.fresh = Math.max(fr.fresh, 1); v.requestVideoFrameCallback(seen); };
   v.requestVideoFrameCallback(seen);
   // after a jump the new frame may come a moment later than the event: copy a few times to be sure of it
-  v.addEventListener('seeked', () => { fr.fresh = 3; });
+  v.addEventListener('seeked', () => { fr.fresh = 2; });
 }
 // a clip that reaches onto the wall without a matte of its own tells what it adds there by its first frame
 const needsRest = (fr) => !!(fr.video && fr.cfg.spill && !fr.cfg.matte && !fr.restTex);
@@ -588,6 +606,7 @@ function uploadClip(fr) {
   if (fr.video ? fr.video.readyState < 2 : fr.hasFrame) return;   // a picture without a clip is uploaded once
   if (fr.video && fr.hasFrame && fr.fresh === 0 && !needsRest(fr)) return;   // the frame on the GPU is still the current one
   if (fr.fresh) fr.fresh -= 1;
+  if (fr.video) S.tally.uploads++;
   gl.activeTexture(gl.TEXTURE0);
   if (!fr.tex) fr.tex = texture();
   gl.bindTexture(gl.TEXTURE_2D, fr.tex);
@@ -642,6 +661,24 @@ function overlay() {
   gl.bindVertexArray(null);
 }
 
+// ---------- what each second of a recording cost, kept beside it ----------
+// A phone shows only what happens while someone plays; this log says where its time went, second by second.
+let traceAt = 0, traceStats = null;   // made when a recording starts (fresh() is defined further down)
+function traceSecond(now) {
+  if (!S.trace) return;
+  if (now - traceAt < 1000) return;
+  const s = traceStats, el = (performance.now() - s.since) / 1000;
+  S.trace.push({
+    t: +((now - S.traceStart) / 1000).toFixed(1), fps: +(s.frames / el).toFixed(1), loop: +(s.loop / (s.loops || 1)).toFixed(1),
+    loopMax: +S.tally.loopMax.toFixed(1), hand: +(s.hand / (s.hands || 1)).toFixed(1), seg: +(s.seg / (s.segs || 1)).toFixed(1),
+    finds: S.tally.finds, findMs: +S.tally.findMs.toFixed(0), light: +S.t.light.toFixed(1), uploads: S.tally.uploads, seeks: S.tally.seeks,
+    hands: S.hands.length, showing: S.frames.filter((f) => f.st.alpha > 0.01).map((f) => f.name + ':' + f.st.mode).join(' '),
+    found: S.frames.filter((f) => f.found).length, focus: S.focus ? S.focus.state : '', lightLock: S.focus?.light || '',
+  });
+  S.tally = { seeks: 0, uploads: 0, finds: 0, findMs: 0, loopMax: 0 };
+  traceStats = fresh(); traceAt = now;
+}
+
 // ---------- record ----------
 const recCv = document.createElement('canvas'), rctx = recCv.getContext('2d');
 let recorder = null, chunks = [];
@@ -660,12 +697,16 @@ function toggleRecording() {
   recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
   recorder.onstop = () => {
     S.lastBlob = new Blob(chunks, { type: recorder.mimeType || 'video/mp4' });
+    S.lastTrace = new Blob([JSON.stringify({ device: navigator.userAgent, size: [S.W, S.H], frames: S.frames.map((f) => ({ name: f.name, found: f.found, via: f.via, inliers: f.inliers, spread: f.spread, quad: f.quad && f.quad.map((p) => [Math.round(p[0]), Math.round(p[1])]) })), seconds: S.trace }, null, 1)], { type: 'application/json' });
+    S.trace = null; traceStats = null;
     recorder = null;
-    $('rec').classList.remove('live'); $('rec').textContent = '● Kayıt'; $('saved').style.display = 'block';
+    $('rec').classList.remove('live'); $('rec').textContent = '● Kayıt'; $('saved').style.display = 'block'; $('savedLog').style.display = 'block';
     log('recorded', S.lastBlob.size, S.lastBlob.type);
   };
   recorder.start(1000);
-  $('rec').classList.add('live'); $('rec').textContent = '■ Durdur'; $('saved').style.display = 'none';
+  S.trace = []; S.traceStart = performance.now(); traceAt = S.traceStart; traceStats = fresh();
+  S.tally = { seeks: 0, uploads: 0, finds: 0, findMs: 0, loopMax: 0 };
+  $('rec').classList.add('live'); $('rec').textContent = '■ Durdur'; $('saved').style.display = 'none'; $('savedLog').style.display = 'none';
 }
 async function share(blob, name) {
   const file = new File([blob], name, { type: blob.type });
@@ -673,12 +714,14 @@ async function share(blob, name) {
   const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; a.click();
 }
 $('saved').onclick = () => S.lastBlob && share(S.lastBlob, `eserlere-dokunmayiniz-${Date.now()}.${S.lastBlob.type.includes('mp4') ? 'mp4' : 'webm'}`);
+// what each second of the recording cost on this phone, to find where it slows down
+$('savedLog').onclick = () => S.lastTrace && share(S.lastTrace, `eserlere-dokunmayiniz-olcum-${Date.now()}.json`);
 
 
 // ---------- measure ("Ölç") ----------
 const fresh = () => ({ frames: 0, loops: 0, loop: 0, hand: 0, hands: 0, seg: 0, segs: 0, since: performance.now() });
 let hudStats = fresh(), benchStats = fresh(), benchRecorder = null;
-const count = (key, ms) => { for (const s of [hudStats, benchStats]) { s[key] += ms; s[key + 's'] += 1; } };
+const count = (key, ms) => { for (const s of [hudStats, benchStats, traceStats]) if (s) { s[key] += ms; s[key + 's'] += 1; } };
 function takeBenchSample() {
   const s = benchStats, now = performance.now();
   benchStats = fresh();
@@ -718,7 +761,7 @@ $('bench').onclick = async () => {
       onPhase: (name) => { $('benchOut').textContent = 'Ölçülüyor: ' + name + '…'; },
     });
     S.benchRows = rows;
-    $('benchOut').textContent = formatBench(rows, info + `\nklip: ${S.benchClipInfo || 'bulunan çerçevede klip yok'} · odak ${S.focus ? S.focus.state : '-'}`);
+    $('benchOut').textContent = formatBench(rows, info + `\nklip: ${S.benchClipInfo || 'bulunan çerçevede klip yok'} · odak ${S.focus ? S.focus.state : '-'} · ${S.focus?.light || 'ışık serbest'}`);
   } catch (e) { $('benchOut').textContent = 'Ölçüm yarıda kaldı: ' + e.message; }
   $('benchClose').disabled = false;
 };
@@ -746,15 +789,19 @@ function loop(now) {
       S.t.seg = performance.now() - t1; count('seg', S.t.seg);
     }
     if (showing) drawHandMask();
-    hudStats.frames++; benchStats.frames++;
+    hudStats.frames++; benchStats.frames++; if (traceStats) traceStats.frames++;
   }
   const wait = S.frames.some((f) => !f.found) ? nextLook(S.looks, now - S.lookSince) : null;
-  if (wait !== null && now - lastFind > wait) { lastFind = now; S.looks++; findFrames(); }
+  // a look holds the phone for a good part of a second: frames still missing are looked for only while nobody plays
+  const calm = !S.hands.length && !S.frames.some((f) => f.st.alpha > 0.01 || f.st.mode !== 'idle');
+  if (wait !== null && now - lastFind > wait && (calm || !S.frames.some((f) => f.found))) { lastFind = now; S.looks++; findFrames(); }
   else if (now - lastLight > 1000) { lastLight = now; refreshLight(); }
   if (!S.scan) { updateFrames(now, dt); hitSounds(now); watchFocus(now); }
   render(); overlay();
   if (recorder && S.recWithOverlay) { rctx.drawImage(glc, 0, 0); if (S.showSkel) rctx.drawImage(ov, 0, 0); }
   count('loop', performance.now() - t0);
+  S.tally.loopMax = Math.max(S.tally.loopMax, performance.now() - t0);
+  traceSecond(now);
   if (now - lastHud > 500) {
     S.t.fps = hudStats.frames / ((performance.now() - hudStats.since) / 1000); S.t.loop = hudStats.loop / (hudStats.loops || 1);
     hudStats = fresh(); lastHud = now;
@@ -765,7 +812,7 @@ function loop(now) {
         + (missing.length ? ` · ${wait === null ? 'yok' : 'aranıyor'}: ${missing.join(', ')}` : '') + (recorder ? ' · ● kayıt' : '')
       : `${S.W}x${S.H}  işlenen ${S.t.fps.toFixed(0)} kare/sn  döngü ${S.t.loop.toFixed(0)} ms\n`
       + `el ${S.t.hand.toFixed(0)} ms (${S.handDelegate})  maske ${S.useSeg ? S.t.seg.toFixed(0) + ' ms' : 'kapalı'}  ışık ${S.t.light.toFixed(0)} ms\n`
-      + `odak ${S.focus ? S.focus.state : '-'}\n`
+      + `odak ${S.focus ? S.focus.state : '-'} · ${S.focus?.light || 'ışık serbest'}\n`
       + `bulma ${S.t.find.toFixed(0)} ms  eller ${S.hands.length}${recorder ? '  ● kayıt' : ''}\n`
       + S.frames.map((f) => `${f.name}: ${f.found ? 'bulundu (' + (f.via === 'resim' ? f.inliers : f.via) + ')' : wait === null ? 'bulunamadı, Yeniden bul' : 'aranıyor'}  ${f.st.mode} ${f.st.t.toFixed(2)}`).join('\n');
   }

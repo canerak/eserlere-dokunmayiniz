@@ -77,15 +77,20 @@ export function matchPicture(cv, pic, cam) {
   if (src.length / 2 < MATCH.minInliers) return null;
   const sM = cv.matFromArray(src.length / 2, 1, cv.CV_32FC2, src), dM = cv.matFromArray(dst.length / 2, 1, cv.CV_32FC2, dst), mask = new cv.Mat();
   const Hmat = cv.findHomography(sM, dM, cv.RANSAC, MATCH.ransac * Math.max(1, cam.scale), mask);
-  let inliers = 0;
-  for (let i = 0; i < mask.rows; i++) inliers += mask.data[i];
+  let inliers = 0, x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+  for (let i = 0; i < mask.rows; i++) {
+    if (!mask.data[i]) continue;
+    inliers++;
+    const x = src[2 * i], y = src[2 * i + 1];
+    x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+  }
   let out = null;
   if (!Hmat.empty() && inliers >= MATCH.minInliers) {
     const h = Array.from(Hmat.data64F), k = 1 / cam.scale;
     // picture (0..1) → picture pixels → enlarged camera pixels → camera pixels
     const unit = [pic.w - 1, 0, 0, 0, pic.h - 1, 0, 0, 0, 1];
     const toCam = [k, 0, 0, 0, k, 0, 0, 0, 1];
-    out = { H: mul(toCam, mul(h, unit)), inliers };
+    out = { H: mul(toCam, mul(h, unit)), inliers, spread: [(x1 - x0) / (pic.w - 1), (y1 - y0) / (pic.h - 1)] };
   }
   sM.delete(); dM.delete(); mask.delete(); Hmat.delete();
   return out;

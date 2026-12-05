@@ -18,7 +18,9 @@ Early test. It runs entirely in the browser. The camera image never leaves the d
 - No pack at hand? "Paketsiz dene" scans the wall for frames and uses the camera's own view of each as its picture, so any wall works with no preparation. The scan is not always right; a tap on an outline steps to the next one around it, or lets it go.
 - The screen shows a mirror; the recording is saved the right way round, with the sound.
 - "Bilgi" shows what the app measures (frames per second, hands, which frames were found) in one line on screen; a tap on it shows the rest. It is never recorded.
-- Once the frames are found and no hand has been in view for a moment, the app holds the camera's focus on the wall where the phone allows it, so a hand reaching in close to the camera does not pull the focus onto itself and soften the frames. "Bilgi" shows whether the focus is held.
+- Once the frames are found and no hand has been in view for a moment, the app holds the camera's focus on the wall where the phone allows it, so a hand reaching in close to the camera does not pull the focus onto itself and soften the frames. With the focus it holds the exposure and the colour balance too, where the phone allows it, so the wall does not swing bright and yellow when an arm comes near the lens. "Bilgi" shows what is held.
+- After a recording, "Ölçüm günlüğü" shares a small file beside the video: second by second, how fast the app ran, where its time went, which clips were showing, and how each frame was found. It is for finding where a phone slows down.
+- Frames still missing are looked for only while nobody is playing: each look holds the phone for a good part of a second.
 - The hand skeleton and the frame outlines are drawn into the picture itself, so a recording with them costs no more than one without.
 
 ## Pack settings (`name.json`)
