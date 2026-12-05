@@ -37,7 +37,7 @@ export function look(cv, frames, cam, small) {
       const corners = [[0, 0], [1, 0], [1, 1], [0, 1]].map(([x, y]) => Hm.apply(hit.H, x, y));
       if (!Hm.isValidQuad(corners, W, H)) continue;
       const quad = corners.map((p) => [p[0], p[1]]), c = confirm(fr.pending, quad);
-      fr.pending = c.pending; fr.inliers = hit.inliers;
+      fr.pending = c.pending; fr.inliers = hit.inliers; fr.spread = hit.spread;
       if (c.lock) { lock(fr, hit.H, quad, 'resim'); locked.push(fr); }
     }
   } finally { release(seen); }
