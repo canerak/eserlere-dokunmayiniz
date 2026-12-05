@@ -54,8 +54,8 @@ export function createAudio() {
       } catch (e) { console.warn('sound', fr.name, e); }
     },
 
-    /** A note from the wall's scale, on the frame's own instrument. */
-    pluck(index, cell, voice) {
+    /** A note from the wall's scale, on the frame's own instrument; `delay` seconds from now (an answer on the beat). */
+    pluck(index, cell, voice, gain = 0.45, delay = 0) {
       const freq = noteFor(index, cell), key = voice + freq.toFixed(2);
       let buf = notes.get(key);
       if (!buf) {
@@ -64,8 +64,8 @@ export function createAudio() {
         notes.set(key, buf);
       }
       const src = ctx.createBufferSource(), g = ctx.createGain();
-      src.buffer = buf; g.gain.value = 0.45;
-      src.connect(g).connect(bus); src.start();
+      src.buffer = buf; g.gain.value = gain;
+      src.connect(g).connect(bus); src.start(ctx.currentTime + Math.max(0, delay));
       stats.plucks.push(freq);
     },
 

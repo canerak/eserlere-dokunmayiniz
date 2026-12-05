@@ -148,3 +148,21 @@ test('a picture without a clip plays notes as the finger crosses it', () => {
   const out = stepStill(s, still, { u: 0.4, v: 0.1 }, 33, 1 / 30);
   assert.deepEqual(out.pluck, { cx: 1, cy: 0 });
 });
+
+test('with a beat grid, a pop waits for the next beat and then goes off even if the finger has moved on', () => {
+  const s = createState(), c = clip(0, { grid: 125 });
+  let out = step(s, cfg, onSpot, 1010, 0.033, c);   // the finger is on the target at 1010 ms: the beat is at 1125
+  assert.equal(out.pop, false);
+  assert.equal(s.popDue, 1125);
+  out = step(s, cfg, null, 1100, 0.033, c);
+  assert.equal(out.pop, false);
+  assert.equal(s.mode, 'inflate');
+  out = step(s, cfg, null, 1126, 0.033, c);
+  assert.equal(out.pop, true);
+  assert.equal(s.mode, 'pop');
+});
+
+test('without a grid a pop goes off at once, as before', () => {
+  const s = createState();
+  assert.equal(step(s, cfg, onSpot, 1010, 0.033, clip()).pop, true);
+});

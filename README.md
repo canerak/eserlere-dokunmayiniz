@@ -22,7 +22,8 @@ Early test. It runs entirely in the browser. The camera image never leaves the d
 - On an iPhone with several back lenses the app opens the plain back camera by its id. Asked only for "the back camera", the browser gives a virtual camera that hops to the wide-angle macro lens when a hand comes close, so the picture shifts a little and the focus goes with it. An iPhone does not let a web page hold its focus: "Bilgi" says so ("telefon uygulamadı") instead of claiming it.
 - After a recording, "Ölçüm günlüğü" shares a small file beside the video: second by second, how fast the app ran, where its time went, which clips were showing, how each frame was found, and what the camera allows (its capabilities and settings). It is for finding where a phone slows down.
 - Frames still missing are looked for only while nobody is playing: each look holds the phone for a good part of a second.
-- The hand skeleton and the frame outlines are drawn into the picture itself, so a recording with them costs no more than one without.
+- The wall plays as one instrument (`src/ensemble.js`). It has one tempo: a pop waits for the next sixteenth note, an eighth of a second at most, so pops across the wall keep one beat. When one frame pops, the others answer: a wave runs across the wall, nearer frames first, each on an eighth note, each rippling from the edge the wave came in by and sounding a note from the wall's scale. Every frame wakes the same way when a hand comes near, with a warm line round its edge and a ring at its target; a pop is marked by one ring going out; a clip coming to rest glows a moment and signs off with its frame's own note. The test colours (outlines and rings on every frame) show only while "Bilgi" is open.
+- The hand skeleton and the frame lights are drawn into the picture itself, so a recording with them costs no more than one without.
 
 ## Pack settings (`name.json`)
 

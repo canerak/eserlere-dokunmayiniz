@@ -3,7 +3,7 @@
 // Without one: the finger stirs ripples in the picture itself.
 // Pure: it changes the state it is given and says what should happen; the caller moves the clip, draws and makes the sound.
 
-export const createState = () => ({ mode: 'idle', t: 0, alpha: 0, lastCell: null, coolUntil: 0, energy: 0, phase: 0, cu: 0.5, cv: 0.5, lastFinger: null });
+export const createState = () => ({ mode: 'idle', t: 0, alpha: 0, lastCell: null, coolUntil: 0, energy: 0, phase: 0, cu: 0.5, cv: 0.5, lastFinger: null, popDue: null });
 
 const clamp01 = (v) => Math.min(1, Math.max(0, v));
 const GRID = 4;
@@ -24,7 +24,8 @@ function note(s, finger) {
  * @param finger {u, v} on the picture (0..1), or null when no fingertip is over it
  * @param now    milliseconds
  * @param dt     seconds since the last step
- * @param clip   {time, duration, ended, seeking}
+ * @param clip   {time, duration, ended, seeking, grid}: with `grid` (ms), a pop waits for the next multiple of it, so
+ *               pops across the wall keep one beat; once due it goes off even if the finger has moved on
  * @returns {{seek: number|null, play: boolean, pause: boolean, pop: boolean, pluck: {cx: number, cy: number}|null, alphaTarget: number}}
  */
 export function step(s, cfg, finger, now, dt, clip) {
@@ -43,10 +44,11 @@ export function step(s, cfg, finger, now, dt, clip) {
     if (!clip.seeking && Math.abs(clip.time - s.t) > 1 / 30) out.seek = s.t;
     const radius = hs.r0 + (hs.r1 - hs.r0) * (s.t / inflateEnd);
     out.alphaTarget = s.t > 0.03 || d < hs.reach ? 1 : 0;
-    if (d < radius) {
-      s.mode = 'pop';
+    if (d < radius && s.popDue === null) s.popDue = clip.grid ? Math.ceil(now / clip.grid) * clip.grid : now;
+    if (s.popDue !== null && now >= s.popDue) {
+      s.mode = 'pop'; s.popDue = null;
       out.pop = true; out.play = true; out.seek = Math.max(0, popAt - 0.05);
-    } else if (!finger && s.t < 0.03) {
+    } else if (!finger && s.t < 0.03 && s.popDue === null) {
       s.mode = 'idle';
     }
   } else if (s.mode === 'pop') {

@@ -17,6 +17,7 @@ import { flatten, outputSize, quadAspect } from './flatten.js';
 import { rasterizeQuads, filterArtworkBlobs } from './personmask.js';
 import { runBench, formatBench } from './bench.js';
 import { pickBackCamera } from './camera.js';
+import { ENSEMBLE, wakeFor, answers, level, arrival, sixteenthMs, nextEighth } from './ensemble.js';
 
 const URLS = {
   vision: 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3/vision_bundle.mjs',
@@ -128,6 +129,7 @@ async function loadGroups(groups) {
       aud: g.aud || null, sound: null, soundBack: null, playing: null, tone: null, scrub: createScrub(), tension: createTension(),
       H: null, Hinv: null, quad: null, found: false, inliers: 0, finger: null, pic: null, pat: null, pending: null, looks: 0, via: null,
       gain: [1, 1, 1], off: [0, 0, 0], tex: null, maskTex: null, fresh: 1,
+      wake: 0, popAt: -1e9, settleAt: -1e9, answer: null,
     });
     if (video) watchFrames(S.frames.at(-1));
   }
@@ -506,19 +508,41 @@ function hitSounds(now) {
 }
 
 // ---------- fingers → frames ----------
+// the other frames answer a pop: a wave across the wall, nearer frames first, each on the beat with a note (ensemble.js)
+function answerPop(fr, nowS) {
+  const from = S.frames.indexOf(fr);
+  const centres = S.frames.map((f) => (f.found && (f === fr || (f.st.mode === 'idle' && f.st.alpha < 0.01)) ? Hm.apply(f.H, 0.5, 0.5) : null));
+  for (const a of answers(centres, from, nowS)) {
+    const g = S.frames[a.index];
+    if (g.answer && nowS - g.answer.at < ENSEMBLE.life * 0.5) continue;   // still answering the last one
+    const [u, v, w] = Hm.apply(g.Hinv, centres[from][0], centres[from][1]);
+    const p = w > 0 ? arrival(u, v) : { u: 0.5, v: 0.5 };
+    g.answer = { at: a.at, u: p.u, v: p.v };
+    A.pluck(a.index, { cx: Math.min(3, Math.floor(p.u * 4)), cy: Math.min(3, Math.floor(p.v * 4)) }, g.cfg.voice, 0.2, a.at - nowS);
+  }
+}
+// an answering frame ripples in the camera's own pixels, from the edge the wave came in by
+function answerRipple(fr, nowS) {
+  if (!fr.answer || fr.st.alpha > 0.01) return null;
+  const t = nowS - fr.answer.at, k = level(t, ENSEMBLE.life);
+  return k > 0.01 ? { u: fr.answer.u, v: fr.answer.v, strength: 0.8 * k, phase: t * 9 } : null;
+}
+
 function updateFrames(now, dt) {
   const tips = S.hands.map((lm) => [lm[8].x * S.W, lm[8].y * S.H]);
   for (const fr of S.frames) {
     if (!fr.found) continue;
     if (fr === S.benchClip) { fr.st.alpha = 1; continue; }
-    let finger = null, best = Infinity;
+    let finger = null, best = Infinity, wake = 0;
     for (const [x, y] of tips) {
       const [u, v, w] = Hm.apply(fr.Hinv, x, y);
+      if (w > 0) wake = Math.max(wake, wakeFor(u, v, fr.aspect));
       if (w <= 0 || u < -0.05 || u > 1.05 || v < -0.05 || v > 1.05) continue;
       const d = Math.hypot(u - fr.cfg.hs.x, (v - fr.cfg.hs.y) * fr.aspect);
       if (d < best) { best = d; finger = { u, v }; }
     }
     fr.finger = finger;
+    fr.wake += (wake - fr.wake) * Math.min(1, dt * (wake > fr.wake ? 10 : 4));
     if (!fr.video) {
       const still = stepStill(fr.st, fr.cfg, finger, now, dt);
       if (still.pluck) A.pluck(S.frames.indexOf(fr), still.pluck, fr.cfg.voice);
@@ -526,11 +550,20 @@ function updateFrames(now, dt) {
       continue;
     }
     const vid = fr.video;
-    const act = step(fr.st, fr.cfg, finger, now, dt, { time: vid.currentTime, duration: vid.duration, ended: vid.ended, seeking: vid.seeking });
+    const act = step(fr.st, fr.cfg, finger, now, dt, { time: vid.currentTime, duration: vid.duration, ended: vid.ended, seeking: vid.seeking, grid: sixteenthMs() });
     if (act.seek !== null) { vid.currentTime = act.seek; S.tally.seeks++; }
     if (act.play) vid.play().catch(() => {});
     if (act.pause) vid.pause();
-    if (act.pop) { if (fr.sound) A.playClip(fr, act.seek ?? fr.cfg.popAt); else A.pop(); log('pop', fr.name); if (fr.cfg.hits) fire(fr, now); }
+    if (act.pop) {
+      if (fr.sound) A.playClip(fr, act.seek ?? fr.cfg.popAt); else A.pop();
+      log('pop', fr.name); if (fr.cfg.hits) fire(fr, now);
+      fr.popAt = now / 1000; answerPop(fr, now / 1000);
+    }
+    // the clip has come to rest: the frame glows a moment and signs off with its own note, quietly
+    if (act.pause && fr.st.mode === 'idle') {
+      fr.settleAt = nextEighth(now / 1000);
+      A.pluck(S.frames.indexOf(fr), { cx: 0, cy: 3 }, fr.cfg.voice, 0.12, fr.settleAt - now / 1000);
+    }
     if (act.pluck) A.pluck(S.frames.indexOf(fr), act.pluck, fr.cfg.voice);
     // while the finger pulls, the clip's own sound follows it; a clip without sound gets a stretched tone instead
     if (fr.st.mode === 'inflate') {
@@ -554,7 +587,9 @@ function render() {
   for (const fr of S.frames) if (!fr.hasFrame || needsRest(fr)) uploadClip(fr);
   // an older clip that reaches onto the wall waits for its first frame to be kept, which tells its movement from the wall
   // (a picture without a clip ripples inside itself, whatever its settings say about reaching past it)
-  const active = S.frames.filter((f) => f.found && f.hasFrame && f.st.alpha > 0.01 && !needsRest(f));
+  const nowS = performance.now() / 1000;
+  for (const f of S.frames) f.answerNow = f.found && f.hasFrame ? answerRipple(f, nowS) : null;
+  const active = S.frames.filter((f) => f.found && f.hasFrame && (f.st.alpha > 0.01 || f.answerNow) && !needsRest(f));
   if (active.length) drawClips(active);
   drawHits();
 }
@@ -586,8 +621,9 @@ function drawClips(active) {
     gl.bindTexture(gl.TEXTURE_2D, fr.maskTex || T_WHITE);
     uploadClip(fr);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, fr.tex);
-    gl.uniform1f(u.uUseMask, mask && S.useMotionMask ? 1 : 0);
-    const sp = fr.video ? fr.cfg.spill : null;
+    const ans = fr.st.alpha > 0.01 ? null : fr.answerNow;
+    gl.uniform1f(u.uUseMask, mask && S.useMotionMask && !ans ? 1 : 0);
+    const sp = fr.video && !ans ? fr.cfg.spill : null;
     gl.uniform4f(u.uSpill, sp ? sp.left : 0, sp ? sp.top : 0, sp ? sp.right : 0, sp ? sp.bottom : 0);
     gl.uniform1f(u.uDiff, sp && S.useMotionMask ? 1 : 0);
     const mt = fr.video && sp ? fr.cfg.matte : null;
@@ -595,10 +631,10 @@ function drawClips(active) {
     gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D, fr.restTex || T_WHITE);
     const h = fr.Hinv;
     gl.uniformMatrix3fv(u.uHinv, false, [h[0], h[3], h[6], h[1], h[4], h[7], h[2], h[5], h[8]]);
-    gl.uniform3fv(u.uGain, fr.gain); gl.uniform3fv(u.uOff, fr.off); gl.uniform1f(u.uAlpha, fr.st.alpha);
-    const rp = fr.ripple;
+    gl.uniform3fv(u.uGain, fr.gain); gl.uniform3fv(u.uOff, fr.off); gl.uniform1f(u.uAlpha, ans ? 1 : fr.st.alpha);
+    const rp = ans || fr.ripple;
     const k = fr.H;
-    gl.uniformMatrix3fv(u.uH, false, [k[0], k[3], k[6], k[1], k[4], k[7], k[2], k[5], k[8]]); gl.uniform1f(u.uStill, fr.video ? 0 : 1);
+    gl.uniformMatrix3fv(u.uH, false, [k[0], k[3], k[6], k[1], k[4], k[7], k[2], k[5], k[8]]); gl.uniform1f(u.uStill, fr.video && !ans ? 0 : 1);
     gl.uniform1f(u.uAspect, fr.aspect); gl.uniform4f(u.uRipple, rp ? rp.u : 0.5, rp ? rp.v : 0.5, rp ? rp.strength : 0, rp ? rp.phase : 0);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
@@ -639,33 +675,52 @@ const BONES = [[0, 1], [1, 2], [2, 3], [3, 4], [0, 5], [5, 6], [6, 7], [7, 8], [
 let overlayDirty = false;
 const BONE = [232 / 255, 226 / 255, 212 / 255, 0.9], JOINT = [232 / 255, 195 / 255, 122 / 255, 1];
 const OUTLINE = [120 / 255, 220 / 255, 200 / 255, 0.9], POPPED = [1, 107 / 255, 91 / 255, 1];
+// the show's own light, one warm colour for every frame: the frames' wood and the wall's white, lit
+const LIGHT = [1, 228 / 255, 178 / 255];
+const lit = (a) => [LIGHT[0], LIGHT[1], LIGHT[2], Math.min(1, a)];
 const lines = [];
 function strip(x0, y0, x1, y1, w, c) {
   const l = Math.hypot(x1 - x0, y1 - y0) || 1, nx = (-(y1 - y0) / l) * w / 2, ny = ((x1 - x0) / l) * w / 2;
   for (const [x, y] of [[x0 + nx, y0 + ny], [x0 - nx, y0 - ny], [x1 + nx, y1 + ny], [x1 + nx, y1 + ny], [x0 - nx, y0 - ny], [x1 - nx, y1 - ny]]) lines.push(x, y, c[0], c[1], c[2], c[3]);
 }
+function edges(fr, w, c) { fr.quad.forEach((p, i) => { const q = fr.quad[(i + 1) % fr.quad.length]; strip(p[0], p[1], q[0], q[1], w, c); }); }
+function ring(fr, r, w, c) {
+  const hs = fr.cfg.hs;
+  let prev = null;
+  for (let k = 0; k <= 48; k++) {
+    const a = (k / 48) * Math.PI * 2, p = Hm.apply(fr.H, hs.x + Math.cos(a) * r, hs.y + (Math.sin(a) * r) / fr.aspect);
+    if (prev) strip(prev[0], prev[1], p[0], p[1], w, c);
+    prev = p;
+  }
+}
+// With "Bilgi" open every frame shows its outline and target ring in test colours. Otherwise the wall stays a wall
+// until a hand comes near: a frame wakes with a warm line round its edge and a ring at its target, all frames alike;
+// a pop is marked by one ring going out; an answering frame and a clip coming to rest glow a moment.
+function frameLights(lw, nowS) {
+  for (const fr of S.frames) {
+    if (!fr.found) continue;
+    const hs = fr.cfg.hs, r = hs.r0 + (hs.r1 - hs.r0) * (fr.st.t / fr.cfg.inflateEnd);
+    if (S.showHud) { const c = fr.st.mode === 'pop' ? POPPED : OUTLINE; edges(fr, lw, c); ring(fr, r, lw, c); continue; }
+    const ans = fr.answer ? 0.8 * level(nowS - fr.answer.at, ENSEMBLE.life) : 0;
+    const glow = Math.max(fr.st.mode === 'pop' || fr.st.mode === 'cool' ? 0 : 0.75 * fr.wake, 0.7 * level(nowS - fr.settleAt, ENSEMBLE.settle), ans);
+    if (glow > 0.02) { edges(fr, lw * 6, lit(glow * 0.22)); edges(fr, lw * 1.5, lit(glow * 0.95)); }
+    if ((fr.st.mode === 'idle' || fr.st.mode === 'inflate') && fr.wake > 0.02) ring(fr, r, lw, lit(fr.wake * 0.9));
+    const t = (nowS - fr.popAt) / ENSEMBLE.flash, k = level(nowS - fr.popAt, ENSEMBLE.flash);
+    if (k > 0.01) ring(fr, hs.r1 * (1 + 2.5 * t), lw * (1 + 1.5 * (1 - t)), lit(k));
+  }
+}
 function overlay() {
   if (S.scan) { drawScan(); overlayDirty = true; return; }
   if (overlayDirty) { octx.clearRect(0, 0, S.W, S.H); overlayDirty = false; }
-  if (!S.showSkel) return;
   lines.length = 0;
   const lw = Math.max(1.5, S.W / 600);
-  for (const lm of S.hands) {
-    for (const [a, b] of BONES) strip(lm[a].x * S.W, lm[a].y * S.H, lm[b].x * S.W, lm[b].y * S.H, lw, BONE);
-    for (const p of lm) { const x = p.x * S.W, y = p.y * S.H, r = lw * 1.6; strip(x - r, y, x + r, y, 2 * r, JOINT); }
-  }
-  for (const fr of S.frames) {
-    if (!fr.found) continue;
-    const hs = fr.cfg.hs, c = fr.st.mode === 'pop' ? POPPED : OUTLINE;
-    fr.quad.forEach((p, i) => { const q = fr.quad[(i + 1) % fr.quad.length]; strip(p[0], p[1], q[0], q[1], lw, c); });
-    const r = hs.r0 + (hs.r1 - hs.r0) * (fr.st.t / fr.cfg.inflateEnd);
-    let prev = null;
-    for (let k = 0; k <= 48; k++) {
-      const a = (k / 48) * Math.PI * 2, p = Hm.apply(fr.H, hs.x + Math.cos(a) * r, hs.y + (Math.sin(a) * r) / fr.aspect);
-      if (prev) strip(prev[0], prev[1], p[0], p[1], lw, c);
-      prev = p;
+  if (S.showSkel) {
+    for (const lm of S.hands) {
+      for (const [a, b] of BONES) strip(lm[a].x * S.W, lm[a].y * S.H, lm[b].x * S.W, lm[b].y * S.H, lw, BONE);
+      for (const p of lm) { const x = p.x * S.W, y = p.y * S.H, r = lw * 1.6; strip(x - r, y, x + r, y, 2 * r, JOINT); }
     }
   }
+  frameLights(lw, performance.now() / 1000);
   if (!lines.length) return;
   gl.viewport(0, 0, S.W, S.H); gl.enable(gl.BLEND);
   gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE);
@@ -835,7 +890,8 @@ function loop(now) {
   }
 }
 // for tests: draw and read back within one task (the drawing surface is not kept between frames)
-S.snap = () => { render(); return glc.toDataURL('image/jpeg', 0.85); };
+S.snap = () => { render(); overlay(); return glc.toDataURL('image/jpeg', 0.85); };
+S.answerPop = answerPop;   // for the tests: the wall's answer to a pop, without a finger
 S.occlusion = () => (lastOcclusion ? { w: segCv.width, h: segCv.height, data: Array.from(lastOcclusion) } : null);
 S.fire = (name) => { const fr = S.frames.find((f) => f.name === name && f.found); if (fr) fire(fr, performance.now()); return !!fr; };
 
