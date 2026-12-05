@@ -1,10 +1,11 @@
 // "Ölç": turn the parts of the pipeline on one after another and time each, so a slow phone shows where it is slow.
 
 export const PHASES = [
-  { name: 'yalnız çizim', hand: false, seg: false, rec: false },
-  { name: '+ el takibi', hand: true, seg: false, rec: false },
-  { name: '+ kişi maskesi', hand: true, seg: true, rec: false },
-  { name: '+ kayıt', hand: true, seg: true, rec: true },
+  { name: 'yalnız çizim', hand: false, seg: false, clip: false, rec: false },
+  { name: '+ el takibi', hand: true, seg: false, clip: false, rec: false },
+  { name: '+ kişi maskesi', hand: true, seg: true, clip: false, rec: false },
+  { name: '+ klip oynarken', hand: true, seg: true, clip: true, rec: false },
+  { name: '+ kayıt', hand: true, seg: true, clip: true, rec: true },
 ];
 
 /**

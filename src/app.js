@@ -125,8 +125,9 @@ async function loadGroups(groups) {
       name: g.name, img, video, fill, aspect, cfg: { ...normalizeSettings(g.cfg, video ? video.duration : undefined), aspect }, st: createState(), ripple: null,
       aud: g.aud || null, sound: null, soundBack: null, playing: null, tone: null, scrub: createScrub(), tension: createTension(),
       H: null, Hinv: null, quad: null, found: false, inliers: 0, finger: null, pic: null, pat: null, pending: null, looks: 0, via: null,
-      gain: [1, 1, 1], off: [0, 0, 0], tex: null, maskTex: null,
+      gain: [1, 1, 1], off: [0, 0, 0], tex: null, maskTex: null, fresh: 1,
     });
+    if (video) watchFrames(S.frames[S.frames.length - 1]);
   }
   const list = $('packs');
   list.textContent = '';
@@ -165,7 +166,43 @@ async function startCamera() {
   await cam.play();
   $('view').classList.toggle('mirror', S.facing === 'user');   // the screen is a mirror; the recording is not
   S.W = 0;
+  S.focus = { state: 'serbest', since: performance.now() };
   restartSearch();
+}
+// A hand reaching in close to the camera pulls the focus onto itself and the wall goes soft. Once frames are found and no hand
+// has been in view for a while, the camera is focused on the wall, and the focus is held there.
+async function holdFocus() {
+  const track = stream && stream.getVideoTracks()[0];
+  const caps = track && track.getCapabilities ? track.getCapabilities() : {};
+  const now = track && track.getSettings ? track.getSettings() : {};
+  const modes = caps.focusMode || [];
+  const near = typeof now.focusDistance === 'number' ? now.focusDistance : null;
+  try {
+    if (modes.includes('manual')) {
+      await track.applyConstraints({ advanced: [near !== null ? { focusMode: 'manual', focusDistance: near } : { focusMode: 'manual' }] });
+      return 'kilitli' + (near !== null ? ` (${near.toFixed(2)} m)` : '');
+    }
+    if (caps.focusDistance) {
+      // no way to hold the focus where it is: put it at the wall, a few metres off, or where the camera has it now
+      const d = near !== null ? near : Math.min(caps.focusDistance.max || 3, Math.max(caps.focusDistance.min || 0, 3));
+      await track.applyConstraints({ advanced: [{ focusDistance: d }] });
+      return `sabit ${d.toFixed(2)} m`;
+    }
+  } catch (e) { return 'kilitlenemedi: ' + e.message; }
+  return 'telefon izin vermiyor';
+}
+async function freeFocus() {
+  const track = stream && stream.getVideoTracks()[0];
+  const caps = track && track.getCapabilities ? track.getCapabilities() : {};
+  if ((caps.focusMode || []).includes('continuous')) { try { await track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }); } catch { /* keep as it is */ } }
+}
+function watchFocus(now) {
+  const f = S.focus;
+  if (!f || f.state !== 'serbest') return;
+  if (S.hands.length) { f.since = now; return; }
+  if (now - f.since < 1500 || !S.frames.some((x) => x.found)) return;
+  f.state = 'kilitleniyor…';
+  holdFocus().then((st) => { f.state = st; });
 }
 // every frame is looked for afresh: quickly at first, then less often, and after a minute no more (see locate.js)
 function restartSearch() {
@@ -265,6 +302,25 @@ function program(fs) {
   return { p, u };
 }
 const P_CAM = program(FS_CAM), P_CLIP = program(FS_CLIP), P_HIT = program(FS_HIT);
+// The skeleton and the frame outlines are drawn into the picture itself, as thin strips of triangles: a recording then takes
+// the picture as it is, with no copy through a second canvas, which on a phone costs as much as all the rest.
+const P_LINE = (() => {
+  const make = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s; };
+  const p = gl.createProgram();
+  gl.attachShader(p, make(gl.VERTEX_SHADER, `#version 300 es
+in vec2 p; in vec4 c; out vec4 vC; uniform vec2 uSize;
+void main(){ vC = c; gl_Position = vec4(p.x / uSize.x * 2.0 - 1.0, 1.0 - p.y / uSize.y * 2.0, 0.0, 1.0); }`));
+  gl.attachShader(p, make(gl.FRAGMENT_SHADER, `#version 300 es
+precision mediump float; in vec4 vC; out vec4 o; void main(){ o = vC; }`));
+  gl.bindAttribLocation(p, 0, 'p'); gl.bindAttribLocation(p, 1, 'c'); gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+  return { p, uSize: gl.getUniformLocation(p, 'uSize') };
+})();
+const lineVao = gl.createVertexArray(), lineBuf = gl.createBuffer();
+gl.bindVertexArray(lineVao); gl.bindBuffer(gl.ARRAY_BUFFER, lineBuf);
+gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 24, 0);
+gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 24, 8);
+gl.bindVertexArray(null);
 gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
 gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
 gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
@@ -421,6 +477,7 @@ function updateFrames(now, dt) {
   const tips = S.hands.map((lm) => [lm[8].x * S.W, lm[8].y * S.H]);
   for (const fr of S.frames) {
     if (!fr.found) continue;
+    if (fr === S.benchClip) { fr.st.alpha = 1; continue; }
     let finger = null, best = Infinity;
     for (const [x, y] of tips) {
       const [u, v, w] = Hm.apply(fr.Hinv, x, y);
@@ -467,6 +524,16 @@ function render() {
   const active = S.frames.filter((f) => f.found && f.hasFrame && f.st.alpha > 0.01 && !needsRest(f));
   if (active.length) drawClips(active);
   drawHits();
+}
+// A clip goes to the GPU only when the video has a new frame for it: the app draws more often than a clip has frames,
+// and on a phone copying a large frame, with its smaller copies for drawing it small, is what costs most.
+function watchFrames(fr) {
+  const v = fr.video;
+  if (!v.requestVideoFrameCallback) { fr.fresh = null; return; }   // no way to tell: copy every time
+  const seen = () => { fr.fresh = Math.max(fr.fresh, 1); v.requestVideoFrameCallback(seen); };
+  v.requestVideoFrameCallback(seen);
+  // after a jump the new frame may come a moment later than the event: copy a few times to be sure of it
+  v.addEventListener('seeked', () => { fr.fresh = 3; });
 }
 // a clip that reaches onto the wall without a matte of its own tells what it adds there by its first frame
 const needsRest = (fr) => !!(fr.video && fr.cfg.spill && !fr.cfg.matte && !fr.restTex);
@@ -519,6 +586,8 @@ function drawHits() {
 }
 function uploadClip(fr) {
   if (fr.video ? fr.video.readyState < 2 : fr.hasFrame) return;   // a picture without a clip is uploaded once
+  if (fr.video && fr.hasFrame && fr.fresh === 0 && !needsRest(fr)) return;   // the frame on the GPU is still the current one
+  if (fr.fresh) fr.fresh -= 1;
   gl.activeTexture(gl.TEXTURE0);
   if (!fr.tex) fr.tex = texture();
   gl.bindTexture(gl.TEXTURE_2D, fr.tex);
@@ -534,31 +603,43 @@ function uploadClip(fr) {
 }
 const BONES = [[0, 1], [1, 2], [2, 3], [3, 4], [0, 5], [5, 6], [6, 7], [7, 8], [5, 9], [9, 10], [10, 11], [11, 12], [9, 13], [13, 14], [14, 15], [15, 16], [13, 17], [17, 18], [18, 19], [19, 20], [0, 17]];
 let overlayDirty = false;
+const BONE = [232 / 255, 226 / 255, 212 / 255, 0.9], JOINT = [232 / 255, 195 / 255, 122 / 255, 1];
+const OUTLINE = [120 / 255, 220 / 255, 200 / 255, 0.9], POPPED = [1, 107 / 255, 91 / 255, 1];
+const lines = [];
+function strip(x0, y0, x1, y1, w, c) {
+  const l = Math.hypot(x1 - x0, y1 - y0) || 1, nx = (-(y1 - y0) / l) * w / 2, ny = ((x1 - x0) / l) * w / 2;
+  for (const [x, y] of [[x0 + nx, y0 + ny], [x0 - nx, y0 - ny], [x1 + nx, y1 + ny], [x1 + nx, y1 + ny], [x0 - nx, y0 - ny], [x1 - nx, y1 - ny]]) lines.push(x, y, c[0], c[1], c[2], c[3]);
+}
 function overlay() {
   if (S.scan) { drawScan(); overlayDirty = true; return; }
-  if (!S.showSkel) { if (overlayDirty) { octx.clearRect(0, 0, S.W, S.H); overlayDirty = false; } return; }
-  octx.clearRect(0, 0, S.W, S.H); overlayDirty = true;
+  if (overlayDirty) { octx.clearRect(0, 0, S.W, S.H); overlayDirty = false; }
+  if (!S.showSkel) return;
+  lines.length = 0;
   const lw = Math.max(1.5, S.W / 600);
-  octx.lineWidth = lw; octx.strokeStyle = 'rgba(232,226,212,.9)'; octx.fillStyle = '#e8c37a';
   for (const lm of S.hands) {
-    octx.beginPath();
-    for (const [a, b] of BONES) { octx.moveTo(lm[a].x * S.W, lm[a].y * S.H); octx.lineTo(lm[b].x * S.W, lm[b].y * S.H); }
-    octx.stroke();
-    for (const p of lm) { octx.beginPath(); octx.arc(p.x * S.W, p.y * S.H, lw * 1.6, 0, 7); octx.fill(); }
+    for (const [a, b] of BONES) strip(lm[a].x * S.W, lm[a].y * S.H, lm[b].x * S.W, lm[b].y * S.H, lw, BONE);
+    for (const p of lm) { const x = p.x * S.W, y = p.y * S.H, r = lw * 1.6; strip(x - r, y, x + r, y, 2 * r, JOINT); }
   }
   for (const fr of S.frames) {
     if (!fr.found) continue;
-    const hs = fr.cfg.hs;
-    octx.strokeStyle = fr.st.mode === 'pop' ? '#ff6b5b' : 'rgba(120,220,200,.9)';
-    octx.beginPath(); fr.quad.forEach((p, i) => (i ? octx.lineTo(p[0], p[1]) : octx.moveTo(p[0], p[1]))); octx.closePath(); octx.stroke();
+    const hs = fr.cfg.hs, c = fr.st.mode === 'pop' ? POPPED : OUTLINE;
+    fr.quad.forEach((p, i) => { const q = fr.quad[(i + 1) % fr.quad.length]; strip(p[0], p[1], q[0], q[1], lw, c); });
     const r = hs.r0 + (hs.r1 - hs.r0) * (fr.st.t / fr.cfg.inflateEnd);
-    octx.beginPath();
+    let prev = null;
     for (let k = 0; k <= 48; k++) {
       const a = (k / 48) * Math.PI * 2, p = Hm.apply(fr.H, hs.x + Math.cos(a) * r, hs.y + (Math.sin(a) * r) / fr.aspect);
-      if (k) octx.lineTo(p[0], p[1]); else octx.moveTo(p[0], p[1]);
+      if (prev) strip(prev[0], prev[1], p[0], p[1], lw, c);
+      prev = p;
     }
-    octx.stroke();
   }
+  if (!lines.length) return;
+  gl.viewport(0, 0, S.W, S.H); gl.enable(gl.BLEND);
+  gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE);
+  gl.useProgram(P_LINE.p); gl.uniform2f(P_LINE.uSize, S.W, S.H);
+  gl.bindVertexArray(lineVao); gl.bindBuffer(gl.ARRAY_BUFFER, lineBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(lines), gl.STREAM_DRAW);
+  gl.drawArrays(gl.TRIANGLES, 0, lines.length / 6);
+  gl.bindVertexArray(null);
 }
 
 // ---------- record ----------
@@ -570,8 +651,8 @@ const recorderFor = (st, bits) => {
 };
 function toggleRecording() {
   if (recorder) { recorder.stop(); return; }
-  // with the skeleton off the picture is taken straight from the drawing surface; with it on, a merged copy is recorded
-  S.recWithOverlay = S.showSkel;
+  // the picture is taken straight from the drawing surface, skeleton and all; only the wall scan draws on a second canvas
+  S.recWithOverlay = S.scan && S.showSkel;
   let st;
   if (S.recWithOverlay) { recCv.width = S.W; recCv.height = S.H; st = recCv.captureStream(30); } else st = glc.captureStream(30);
   A.stream.getAudioTracks().forEach((t) => st.addTrack(t));
@@ -603,8 +684,24 @@ function takeBenchSample() {
   benchStats = fresh();
   return { frames: s.frames, elapsed: now - s.since, loopMs: s.loop / (s.loops || 1), handMs: s.hand / (s.hands || 1), segMs: s.seg / (s.segs || 1) };
 }
+// the clip phase plays the largest clip of a found frame over and over, as it would show when touched
+function benchClip(on) {
+  const was = S.benchClip;
+  if (!on) {
+    if (was) { was.video.loop = false; was.video.pause(); was.video.currentTime = 0; was.st = createState(); S.benchClip = null; }
+    return;
+  }
+  if (was) return;
+  const size = (f) => f.video.videoWidth * f.video.videoHeight;
+  const fr = S.frames.filter((f) => f.found && f.video).sort((a, b) => size(b) - size(a))[0];
+  if (!fr) return;
+  S.benchClip = fr; S.benchClipInfo = `${fr.name} ${fr.video.videoWidth}x${fr.video.videoHeight}`;
+  fr.video.loop = true; fr.st.mode = 'pop'; fr.st.alpha = 1;
+  fr.video.currentTime = fr.cfg.popAt; fr.video.play().catch(() => {});
+}
 async function applyBenchPhase(phase) {
   if (benchRecorder) { benchRecorder.stop(); benchRecorder = null; }
+  benchClip(!!(phase && phase.clip));
   if (!phase) { S.force = { hand: true, seg: null }; return; }
   S.force = { hand: phase.hand, seg: phase.seg };
   if (phase.rec) { benchRecorder = recorderFor(glc.captureStream(30), 12e6); benchRecorder.ondataavailable = () => {}; benchRecorder.start(1000); }
@@ -614,13 +711,14 @@ $('bench').onclick = async () => {
   $('benchBox').style.display = 'flex'; $('benchClose').disabled = true;
   const ua = navigator.userAgent, os = (ua.match(/iPhone OS [\d_]+|Android [\d.]+|Mac OS X [\d_]+|Windows NT [\d.]+/) || [''])[0], br = (ua.match(/Version\/[\d.]+|Chrome\/[\d.]+|Firefox\/[\d.]+/) || [''])[0];
   const info = `${S.W}x${S.H} · el ${S.handDelegate} · ${os} ${br}`;
+  S.benchClipInfo = '';
   try {
     const rows = await runBench({
       apply: applyBenchPhase, sample: takeBenchSample, wait: (ms) => new Promise((r) => setTimeout(r, ms)),
       onPhase: (name) => { $('benchOut').textContent = 'Ölçülüyor: ' + name + '…'; },
     });
     S.benchRows = rows;
-    $('benchOut').textContent = formatBench(rows, info);
+    $('benchOut').textContent = formatBench(rows, info + `\nklip: ${S.benchClipInfo || 'bulunan çerçevede klip yok'} · odak ${S.focus ? S.focus.state : '-'}`);
   } catch (e) { $('benchOut').textContent = 'Ölçüm yarıda kaldı: ' + e.message; }
   $('benchClose').disabled = false;
 };
@@ -653,7 +751,7 @@ function loop(now) {
   const wait = S.frames.some((f) => !f.found) ? nextLook(S.looks, now - S.lookSince) : null;
   if (wait !== null && now - lastFind > wait) { lastFind = now; S.looks++; findFrames(); }
   else if (now - lastLight > 1000) { lastLight = now; refreshLight(); }
-  if (!S.scan) { updateFrames(now, dt); hitSounds(now); }
+  if (!S.scan) { updateFrames(now, dt); hitSounds(now); watchFocus(now); }
   render(); overlay();
   if (recorder && S.recWithOverlay) { rctx.drawImage(glc, 0, 0); if (S.showSkel) rctx.drawImage(ov, 0, 0); }
   count('loop', performance.now() - t0);
@@ -663,10 +761,11 @@ function loop(now) {
     // one short line on the phone's small screen; a tap on it shows everything
     const found = S.frames.filter((f) => f.found), missing = S.frames.filter((f) => !f.found).map((f) => f.name);
     $('hud').textContent = !S.hudFull
-      ? `${S.t.fps.toFixed(0)} kare/sn · el ${S.hands.length} · ${found.length}/${S.frames.length} çerçeve`
+      ? `${S.t.fps.toFixed(0)} kare/sn · el ${S.hands.length} · ${found.length}/${S.frames.length} çerçeve · odak ${S.focus ? S.focus.state : '-'}`
         + (missing.length ? ` · ${wait === null ? 'yok' : 'aranıyor'}: ${missing.join(', ')}` : '') + (recorder ? ' · ● kayıt' : '')
       : `${S.W}x${S.H}  işlenen ${S.t.fps.toFixed(0)} kare/sn  döngü ${S.t.loop.toFixed(0)} ms\n`
       + `el ${S.t.hand.toFixed(0)} ms (${S.handDelegate})  maske ${S.useSeg ? S.t.seg.toFixed(0) + ' ms' : 'kapalı'}  ışık ${S.t.light.toFixed(0)} ms\n`
+      + `odak ${S.focus ? S.focus.state : '-'}\n`
       + `bulma ${S.t.find.toFixed(0)} ms  eller ${S.hands.length}${recorder ? '  ● kayıt' : ''}\n`
       + S.frames.map((f) => `${f.name}: ${f.found ? 'bulundu (' + (f.via === 'resim' ? f.inliers : f.via) + ')' : wait === null ? 'bulunamadı, Yeniden bul' : 'aranıyor'}  ${f.st.mode} ${f.st.t.toFixed(2)}`).join('\n');
   }
@@ -769,5 +868,9 @@ $('rec').onclick = toggleRecording;
 // the measurements are for finding what is wrong: hidden unless asked for, one short line, a tap shows everything
 $('hud').onclick = () => { S.hudFull = !S.hudFull; lastHud = 0; };
 $('info').onclick = () => { S.showHud = !S.showHud; $('info').classList.toggle('on', S.showHud); $('hud').style.display = S.showHud ? 'block' : 'none'; lastHud = 0; };
-$('refind').onclick = () => { S.frames.forEach((f) => { f.st = createState(); }); restartSearch(); };
+$('refind').onclick = async () => {
+  S.frames.forEach((f) => { f.st = createState(); });
+  await freeFocus(); S.focus = { state: 'serbest', since: performance.now() };
+  restartSearch();
+};
 $('flip').onclick = async () => { S.facing = S.facing === 'user' ? 'environment' : 'user'; await startCamera(); };
